@@ -812,6 +812,8 @@ public class LocomotionTechnique : MonoBehaviour
         // Landing impact, stronger for harder landings: a thump in both controllers, a thud, and (if landingShake
         // is on) a stumble of the view: a deep bounce, a sideways sway and a nod.
         landTime = Time.time;
+        // Right after loading, the game drops you about 1 m onto the ground: no impact effects for that.
+        if (Time.timeSinceLevelLoad < 3f) { hud.OnLand(); return; }
         float strength = Mathf.Clamp01(impact / 10f);
         StartCoroutine(Thump(0.5f + 0.5f * strength, 0.12f + 0.18f * strength));
         if (landingShake && impact > 2f)
