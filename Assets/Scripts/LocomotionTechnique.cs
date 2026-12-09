@@ -50,11 +50,22 @@ public class LocomotionTechnique : MonoBehaviour
     [Header("Natural motion")]
     [Tooltip("How much of gravity along the slope acts on your glide (1 = a frictionless sled). Downhill speeds you up, uphill slows you.")]
     public float slopeGravity = 0.5f;
+    [Tooltip("Gravity share going UPHILL. Lower than downhill: test 6 stalled at 0.3-0.6 m/s on the last climb.")]
+    public float slopeGravityUphill = 0.15f;
+    [Tooltip("How much uphill heaviness cuts each pull (0 = not at all, 1 = fully). The dumbbell still looks and feels heavier.")]
+    [Range(0f, 1f)] public float uphillPushPenalty = 0.5f;
     [Tooltip("Share of your flight's forward speed you keep when you land (you roll out of a jump).")]
     public float landingCarry = 0.75f;
-    [Tooltip("Landing impact: how far (m) your view dips per m/s of falling speed, like bending your knees. 0 = off.")]
-    public float landingDip = 0.012f;
-    public float maxLandingDip = 0.15f;
+    [Header("Landing shake (experiment; click a thumbstick in the game to switch it on/off)")]
+    [Tooltip("On landing your view stumbles: a deep bounce, a sideways sway and a nod, dying out in about a second. "
+           + "For experimenting only: moving the view without your own motion can cause motion sickness.")]
+    public bool landingShake = true;
+    public float shakeDipPerSpeed = 0.025f;
+    public float maxShakeDip = 0.35f;
+    public float shakeRollPerSpeed = 0.6f;
+    public float maxShakeRoll = 7f;
+    public float shakePitch = 4f;
+    public float shakeSeconds = 0.9f;
     [Tooltip("Wind noise that grows with your speed. 0 = off.")]
     [Range(0f, 1f)] public float windVolume = 0.45f;
     [Tooltip("Power added for each basket made at a station, as a share of a full bar.")]
@@ -135,6 +146,10 @@ public class LocomotionTechnique : MonoBehaviour
     AudioSource windSource, impactSource;
     AudioClip thud;
     float landTime = -10f;
+    float shakeStart = -10f, shakeDip, shakeRoll;
+    Vector3 shakePivot, tsBasePos;
+    Quaternion tsBaseRot = Quaternion.identity;
+    bool tsBaseSaved;
     Transform landingMarker;
     readonly List<float> pullTimes = new();
     readonly List<Vector3> pullSamples = new();
@@ -209,6 +224,11 @@ public class LocomotionTechnique : MonoBehaviour
         if (layout == null) layout = gameObject.AddComponent<CoinLayout>();
         layout.Apply(parkourCounter);
 
+        // Rolling hills on the flat stretches.
+        Hills hills = GetComponent<Hills>();
+        if (hills == null) hills = gameObject.AddComponent<Hills>();
+        hills.Build();
+
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.
         // Same size, moved up to span feet to 1.7 m; KeepBodyUnderHead also keeps it under your head.
@@ -257,7 +277,8 @@ public class LocomotionTechnique : MonoBehaviour
         UpdateDumbbell(started);
 
         // How hard each pull pushes: curl power, slope. How strongly it buzzes: dumbbell weight, slope.
-        float push = (1f + powerBoost * stone.Power) / Mathf.Max(0.3f, heaviness);
+        float pushDivisor = heaviness > 1f ? 1f + (heaviness - 1f) * uphillPushPenalty : Mathf.Max(0.3f, heaviness);
+        float push = (1f + powerBoost * stone.Power) / pushDivisor;
         float buzz = Mathf.Clamp01(pullBuzz * heaviness * (0.6f + 0.08f * stone.mass));
 
         row.beatPeriod = beat.Running ? 60f / Mathf.Max(1f, beat.Spm) : 0f;
@@ -293,8 +314,8 @@ public class LocomotionTechnique : MonoBehaviour
             }
 
             // You keep gliding while you aim, but can't add speed.
-            float slopeAccel = grounded ? -grade * 9.81f * slopeGravity : 0f;
-            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming, false, slopeAccel);
+            float slopeAccel = !grounded ? 0f : -grade * 9.81f * (grade > 0f ? slopeGravityUphill : slopeGravity);
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking, false, slopeAccel);
 
             if (aiming)
             {
@@ -341,7 +362,7 @@ public class LocomotionTechnique : MonoBehaviour
         }
 
         // Curls count only on the ground, holding a dumbbell, with no button held on that hand.
-        stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl);
+        stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl) && !Shaking;
         row.externalBrake = stone.IsLifting; // starting a curl stops you, so you can curl standing still
         stone.draining = started && !busyWithTask && moving; // power holds while you stand and curl a set
         UpdateHeaviness(dt);
@@ -349,6 +370,16 @@ public class LocomotionTechnique : MonoBehaviour
         if (snapTurn && !aiming) SnapTurn();
         KeepBodyUnderHead();
         UpdateWind(dt);
+        UpdateShake();
+        foreach (OVRInput.Controller c in new[] { leftController, rightController })
+        {
+            if (OVRInput.GetDown(OVRInput.Button.PrimaryThumbstick, c))
+            {
+                landingShake = !landingShake;
+                hud.Flash("landing shake " + (landingShake ? "ON" : "OFF"), 2f);
+                hud.Log("shake_toggle", landingShake ? 1f : 0f);
+            }
+        }
         hud.Tick(dt, mode, moving, stoneHand, heaviness, picked);
 
         ////////////////////////////////////////////////////////////////////////////////
@@ -769,15 +800,48 @@ public class LocomotionTechnique : MonoBehaviour
         row.SetVelocity(new Vector3(velocity.x, 0f, velocity.z) * landingCarry); // roll out of the jump
         velocity = Vector3.zero;
 
-        // Landing impact, stronger for harder landings: the view dips like bending your knees and springs back,
-        // a thump in both controllers, and a thud.
-        float dip = Mathf.Min(maxLandingDip, landingDip * impact);
-        if (dip > 0.005f) transform.position += Vector3.down * dip;
+        // Landing impact, stronger for harder landings: a thump in both controllers, a thud, and (if landingShake
+        // is on) a stumble of the view: a deep bounce, a sideways sway and a nod.
         landTime = Time.time;
         float strength = Mathf.Clamp01(impact / 10f);
-        StartCoroutine(Thump(0.3f + 0.7f * strength, 0.08f + 0.12f * strength));
+        StartCoroutine(Thump(0.5f + 0.5f * strength, 0.12f + 0.18f * strength));
+        if (landingShake && impact > 2f)
+        {
+            shakeStart = Time.time;
+            shakeDip = Mathf.Min(maxShakeDip, shakeDipPerSpeed * impact);
+            shakeRoll = Mathf.Min(maxShakeRoll, shakeRollPerSpeed * impact) * (Random.value < 0.5f ? -1f : 1f);
+            shakePivot = transform.InverseTransformPoint(hmd.transform.position);
+            shakePivot.y = 0f; // stumble around your feet
+            hud.Log("shake", impact);
+        }
         if (impactSource != null && thud != null) impactSource.PlayOneShot(thud, 0.3f + 0.7f * strength);
         hud.OnLand();
+    }
+
+    bool Shaking => landingShake && Time.time - shakeStart < shakeSeconds;
+
+    // The landing stumble, applied to the rig's tracking space (only what you see and your hands move;
+    // the body capsule, coins and ground following are unaffected). Pulls and curls are ignored meanwhile.
+    void UpdateShake()
+    {
+        Transform ts = rig.trackingSpace;
+        if (ts == null) return;
+        if (!tsBaseSaved) { tsBasePos = ts.localPosition; tsBaseRot = ts.localRotation; tsBaseSaved = true; }
+        float t = Time.time - shakeStart;
+        if (!Shaking)
+        {
+            if (t < shakeSeconds + 0.5f) { ts.localPosition = tsBasePos; ts.localRotation = tsBaseRot; }
+            return;
+        }
+        float y = -shakeDip * Mathf.Exp(-t / 0.22f) * Mathf.Cos(2f * Mathf.PI * 2.5f * t);
+        float roll = shakeRoll * Mathf.Exp(-t / 0.3f) * Mathf.Sin(2f * Mathf.PI * 3.5f * t);
+        float pitch = shakePitch * Mathf.Exp(-t / 0.25f) * Mathf.Sin(2f * Mathf.PI * 3f * t);
+        Vector3 fwd = transform.InverseTransformDirection(hmd.transform.forward); fwd.y = 0f;
+        fwd = fwd.sqrMagnitude > 1e-4f ? fwd.normalized : Vector3.forward;
+        Vector3 right = Vector3.Cross(Vector3.up, fwd);
+        Quaternion q = Quaternion.AngleAxis(roll, fwd) * Quaternion.AngleAxis(pitch, right);
+        ts.localRotation = q * tsBaseRot;
+        ts.localPosition = q * (tsBasePos - shakePivot) + shakePivot + Vector3.up * y;
     }
 
     System.Collections.IEnumerator Thump(float amplitude, float seconds)
