@@ -54,6 +54,7 @@ public class StoneCharger : MonoBehaviour
     public float Charge => Power * 3f;                                           // slingshot level (3 = full reach)
     public int Curls => Mathf.FloorToInt(Fill * repsPerSet + 0.001f);           // curls' worth banked right now
     public int CurlsCounted => curlsCounted;
+    public bool IsLifting { get; private set; }                                 // a curl is going up right now
     public event Action<float> CurlCounted;                                      // joules this curl added
 
     readonly CurlCounter counter = new();
@@ -147,6 +148,8 @@ public class StoneCharger : MonoBehaviour
         }
 
         if (draining && energy > 0f) energy = Mathf.Max(0f, energy - Capacity / Mathf.Max(1f, drainSeconds) * dt);
+
+        IsLifting = chargingEnabled && riseSpeed > 0.15f;
 
         // The gym's lifting rumble: on while the hand rises, scaled by the weight and the slope.
         bool rumbleNow = rumbleWhileLifting && chargingEnabled && riseSpeed > 0.15f && !buzzing;

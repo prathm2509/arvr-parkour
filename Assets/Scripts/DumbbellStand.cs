@@ -81,6 +81,12 @@ public class DumbbellStand : MonoBehaviour
 
     public void Hide() { if (standRoot != null) standRoot.gameObject.SetActive(false); }
 
+    // Show or hide the dumbbell you're holding (with its fist), e.g. while your hand holds a basketball.
+    public void SetHeldVisible(bool visible)
+    {
+        if (HeldIndex >= 0) bells[HeldIndex].gameObject.SetActive(visible);
+    }
+
     // Call every frame while choosing. Returns true on the frame a dumbbell is picked up.
     public bool UpdateChoosing(Transform hand, OVRInput.Controller ctrl, StoneCharger stone)
     {

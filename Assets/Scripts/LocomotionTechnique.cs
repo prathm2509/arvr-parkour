@@ -33,13 +33,17 @@ public class LocomotionTechnique : MonoBehaviour
     [Tooltip("With both controllers on, the dumbbell sits in the right hand (untick for left). With one controller, it goes to whichever one is on.")]
     public bool rightHanded = true;
 
+    [Header("Station task")]
+    [Tooltip("On: each station is a basketball hoop (3 shots). Off: the course's original 5-trial T-alignment task.")]
+    public bool useHoopTask = true;
+
     [Header("Rowing")]
     [Tooltip("How much harder each pull pushes per unit of curl power (a full set with 5 kg = power 1, with 10 kg = 2).")]
     public float powerBoost = 0.6f;
     [Tooltip("Vibration while pulling, before the dumbbell's weight and the slope scale it.")]
     public float pullBuzz = 0.15f;
     [Tooltip("Speed (m/s) each curl adds with a 5 kg dumbbell (scales with the square root of the mass), so curling keeps you moving.")]
-    public float curlPush = 1.2f;
+    public float curlPush = 0f; // 0 = off: in the 9 Dec test, moving while curling made curls hard
     [Tooltip("Seconds to ease your height onto the ground, so bumps in the road don't jolt you.")]
     public float heightSmoothSeconds = 0.06f;
 
@@ -100,6 +104,8 @@ public class LocomotionTechnique : MonoBehaviour
     PaceBoat pace;
     DumbbellStand stand;
     WorkoutHud hud;
+    HoopStation hoop;
+    int hoopDoneSection = -1;
     CapsuleCollider body;
     Transform stoneHand, forkHand;
     OVRInput.Controller stoneCtrl, forkCtrl;
@@ -163,6 +169,11 @@ public class LocomotionTechnique : MonoBehaviour
         if (hud == null) hud = gameObject.AddComponent<WorkoutHud>();
         hud.Init(stone, row, beat, pace, parkourCounter, hmd.transform);
 
+        hoop = GetComponent<HoopStation>();
+        if (hoop == null) hoop = gameObject.AddComponent<HoopStation>();
+        hoop.Init(transform, hmd.transform);
+        hoop.ShotScored += (shot, made, error, seconds) => hud.OnShot(shot, made, error, seconds);
+
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.
         // Same size, moved up to span feet to 1.7 m; KeepBodyUnderHead also keeps it under your head.
@@ -193,8 +204,11 @@ public class LocomotionTechnique : MonoBehaviour
         // Rowing pauses only while you hold a T in the station task (between touching "start" and "done"),
         // so grabbing the T can't row you away. The course's original code never locks movement at stations;
         // the earlier version of this file locked it from entering the zone, which left you stuck.
-        bool busyWithTask = selectionTaskMeasure != null && selectionTaskMeasure.donePanel != null &&
+        bool tTaskRunning = selectionTaskMeasure != null && selectionTaskMeasure.donePanel != null &&
                             selectionTaskMeasure.donePanel.activeSelf;
+        if (hoop.Active && hoop.Tick()) FinishHoop();
+        bool busyWithTask = tTaskRunning || hoop.Active;
+        hud.StationText = hoop.Active ? hoop.Status : "";
 
         // Dumbbell-hand trigger with hysteresis: press above 0.75, release below 0.4.
         float trig = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, stoneCtrl);
@@ -285,6 +299,7 @@ public class LocomotionTechnique : MonoBehaviour
 
         // Curls count only on the ground, holding a dumbbell, with no button held on that hand.
         stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl);
+        row.externalBrake = stone.IsLifting; // starting a curl stops you, so you can curl standing still
         stone.draining = started && !busyWithTask;
         UpdateHeaviness(dt);
 
@@ -340,6 +355,20 @@ public class LocomotionTechnique : MonoBehaviour
         dir.y = 0f;
         if (dir.sqrMagnitude < 1e-4f) return;
         row.AddPush(dir.normalized * curlPush * Mathf.Sqrt(Mathf.Max(0.5f, stone.mass) / 5f));
+    }
+
+    // The basketball station ended (all shots, skipped, or respawned): bring the dumbbell back and
+    // hand the results to the course's record (it prints the part sums divided by 5 as averages).
+    void FinishHoop()
+    {
+        hoopDoneSection = section;
+        stand.SetHeldVisible(true);
+        if (selectionTaskMeasure != null && hoop.Taken > 0)
+        {
+            selectionTaskMeasure.partSumTime = hoop.SumTime / hoop.Taken * 5f;
+            selectionTaskMeasure.partSumErr = hoop.SumError / hoop.Taken * 5f;
+        }
+        hud.Log("station_done", hoop.Made, hoop.Taken);
     }
 
     void OnPicked()
@@ -423,6 +452,7 @@ public class LocomotionTechnique : MonoBehaviour
         switchSince = -1f;
         if (aiming) CancelAim();
         AssignHands(want);
+        hoop.SetHand(stoneHand, stoneCtrl);
         stone.SetHand(stoneHand, stoneCtrl);
     }
 
@@ -517,6 +547,7 @@ public class LocomotionTechnique : MonoBehaviour
             if (h.distance <= 0f) continue; // a sphere cast that started inside something
             if (h.collider.transform.IsChildOf(transform)) continue;
             if (HasIgnoredTag(h.collider)) continue;
+            if (h.collider.name == "Basketball" || h.collider.transform.root.name == "BasketballHoop") continue;
             if (h.distance < bestDist) { bestDist = h.distance; best = h; found = true; }
         }
         return found;
@@ -524,6 +555,7 @@ public class LocomotionTechnique : MonoBehaviour
 
     void Respawn(Vector3 position)
     {
+        if (hoop.Active) { hoop.End(); FinishHoop(); }
         CancelAim();
         flying = false;
         velocity = Vector3.zero;
@@ -772,6 +804,18 @@ public class LocomotionTechnique : MonoBehaviour
             parkourCounter.isStageChange = true;
             if (hud != null) hud.OnBanner(stage);
             OnSectionChange(SectionAfterBanner(stage));
+        }
+        else if (other.CompareTag("objectInteractionTask") && useHoopTask)
+        {
+            if (pace != null && pace.Running) { pace.ReachedStation(); hud.OnStation(section, pace.GapSeconds); }
+            if (hoop.Active || hoopDoneSection == section || flying) return; // once per section
+            row.Stop();
+            Vector3 face = hmd.transform.forward;
+            face.y = 0f;
+            if (face.sqrMagnitude < 1e-4f) face = other.transform.position - BodyFeet();
+            hoop.Begin(BodyFeet(), face, stoneHand, stoneCtrl);
+            stand.SetHeldVisible(false); // the ball is in that hand now
+            hud.Log("station_start", section);
         }
         else if (other.CompareTag("objectInteractionTask"))
         {

@@ -30,6 +30,10 @@ public class StoneRow : MonoBehaviour
     public float brakeAfter = 0.35f;
     [Tooltip("...which then stops you this quickly (s).")]
     public float brakeSeconds = 0.35f;
+    [Tooltip("If you haven't pulled for this long (s), you brake to a stop: you only move while you keep rowing.")]
+    public float idleBrakeAfter = 2.2f;
+    [Tooltip("Set by LocomotionTechnique each frame: brake now (e.g. while you lift a curl).")]
+    public bool externalBrake = false;
     public float maxSpeed = 9f;
     [Tooltip("How fast the glide turns toward where you face (degrees per second).")]
     public float steerDegreesPerSecond = 45f;
@@ -79,7 +83,7 @@ public class StoneRow : MonoBehaviour
     bool inStroke, strokeOnBeat;
     Vector3 pendingLocal;   // push not yet turned into speed (fed in smoothly)
     float strokeMult = 1f;
-    float strokeTravel, quietTime, lastStrokeStart = -100f;
+    float strokeTravel, quietTime, lastStrokeStart = -100f, lastPullTime = -100f;
 
     public void Init(Transform rigRoot, Transform headTransform,
                      Transform leftHand, OVRInput.Controller leftCtrl,
@@ -147,7 +151,9 @@ public class StoneRow : MonoBehaviour
         }
 
         pulling = n > 0;
-        braking = anyStillGrip && !pulling;
+        if (pulling) lastPullTime = Time.time;
+        // Brake: grip held still, a curl being lifted, or no pull for a while (stop when you stop rowing).
+        braking = !pulling && (anyStillGrip || externalBrake || Time.time - lastPullTime > idleBrakeAfter);
 
         // Stroke start: stroke rate and beat check.
         if (pulling && !inStroke)

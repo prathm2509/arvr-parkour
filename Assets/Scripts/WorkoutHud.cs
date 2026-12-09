@@ -41,6 +41,8 @@ public class WorkoutHud : MonoBehaviour
     string paceResults = "";
     string flashText = "";
     float flashUntil = -1f;
+    public string StationText = "";   // set by LocomotionTechnique while a station task runs
+    int shotsMade, shotsTaken;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture; // dots as decimal points on any phone locale
 
@@ -96,11 +98,16 @@ public class WorkoutHud : MonoBehaviour
         if (!picked)
             return $"{Key}PICK A DUMBBELL</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
 
+        if (mode == "station")
+            return $"{Key}BASKETBALL</color>\n" +
+                   $"hold {Key}GRIP</color>, swing, let go to throw\n" +
+                   $"<color=#8FD3FF>{StationText}</color>";
+
         bool showHint = Time.time - pickTime < hintSeconds || row.Strokes < 3;
         if (showHint)
             return $"{Key}GRIP</color> + pull to chest: row\n" +
-                   $"hold {Key}GRIP</color> still: brake\n" +
-                   $"{Key}CURL</color> (no buttons): power + a push\n" +
+                   $"stop pulling or start a curl: you stop\n" +
+                   $"{Key}CURL</color> (no buttons): power\n" +
                    $"{Key}TRIGGER</color>, pull back, let go: sling (needs power)";
 
         int filled = Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f);
@@ -141,7 +148,15 @@ public class WorkoutHud : MonoBehaviour
         return $"{Key}WORKOUT</color> ({stone.mass:0} kg)\n" +
                $"{row.Strokes} rows ({onBeatPct}% on the beat), {stone.CurlsCounted} curls\n" +
                $"{row.Strokes / minutes:0} strokes/min, {row.MetresRowed:0} m, moving {MovingPercent():0}%" +
+               (shotsTaken > 0 ? $"\nbaskets: {shotsMade} of {shotsTaken}" : "") +
                (paceResults.Length > 0 ? "\npace: " + paceResults : "");
+    }
+
+    public void OnShot(int shot, bool made, float errorMetres, float seconds)
+    {
+        shotsTaken++;
+        if (made) shotsMade++;
+        Log(made ? "shot_made" : "shot_missed", errorMetres, seconds);
     }
 
     float MovingPercent() => activeTime > 0.5f ? 100f * movingTime / activeTime : 0f;
@@ -207,7 +222,7 @@ public class WorkoutHud : MonoBehaviour
         }
     }
 
-    void Log(string evt, float value, float value2 = 0f)
+    public void Log(string evt, float value, float value2 = 0f)
     {
         if (log == null) return;
         Vector3 p = head != null ? head.position : transform.position;
