@@ -172,7 +172,17 @@ public class LocomotionTechnique : MonoBehaviour
         hoop = GetComponent<HoopStation>();
         if (hoop == null) hoop = gameObject.AddComponent<HoopStation>();
         hoop.Init(transform, hmd.transform);
-        hoop.ShotScored += (shot, made, error, seconds) => hud.OnShot(shot, made, error, seconds);
+        hoop.ShotScored += (shot, made, error, seconds) =>
+        {
+            hud.OnShot(shot, made, error, seconds);
+            hud.Log("shot_release", hoop.LastReleaseSpeed, hoop.LastAimDegrees); // hand speed (m/s), aim (deg, + = right)
+            hud.Log("shot_offset", hoop.LastLateral, hoop.LastDepth);            // at the rim (m): + = right, + = long
+        };
+
+        // Jump arcs: lift some coin groups onto full-power slingshot paths and mark the launch pads.
+        CoinLayout layout = GetComponent<CoinLayout>();
+        if (layout == null) layout = gameObject.AddComponent<CoinLayout>();
+        layout.Apply(parkourCounter);
 
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.
@@ -300,7 +310,7 @@ public class LocomotionTechnique : MonoBehaviour
         // Curls count only on the ground, holding a dumbbell, with no button held on that hand.
         stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl);
         row.externalBrake = stone.IsLifting; // starting a curl stops you, so you can curl standing still
-        stone.draining = started && !busyWithTask;
+        stone.draining = started && !busyWithTask && moving; // power holds while you stand and curl a set
         UpdateHeaviness(dt);
 
         if (snapTurn && !aiming) SnapTurn();
