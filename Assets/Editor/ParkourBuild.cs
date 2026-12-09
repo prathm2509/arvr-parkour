@@ -20,6 +20,9 @@ public static class ParkourBuild
         // The parkour game's own identity (the gym test build uses a different app id, so both can be installed).
         PlayerSettings.SetApplicationIdentifier(android, AppId);
         PlayerSettings.productName = ProductName;
+        // "Faster (smaller) builds": IL2CPP generates less C++ code, so builds compile much faster.
+        // The game logic runs slightly slower, which this project doesn't notice. Compiler stays on Release.
+        PlayerSettings.SetIl2CppCodeGeneration(android, UnityEditor.Build.Il2CppCodeGeneration.OptimizeSize);
 
         bool oldExport = EditorUserBuildSettings.exportAsGoogleAndroidProject;
         try
