@@ -14,7 +14,8 @@ using UnityEngine;
 //   CURL:  with no button pressed on the dumbbell hand, curl. Each curl banks energy (mass x g x lift height),
 //          up to a full set of 12. Power makes every pull push harder and slowly wears off (45 s from full).
 //   HILLS: uphill the dumbbell sags and trails more and each pull gives less; downhill the opposite.
-//   PACE:  a glowing orb runs each section's coin line at a target pace; the label shows your gap.
+//   PACE:  (off by default since the 9 Dec test: it made the game harder to play) a glowing orb runs each
+//          section's coin line at a target pace; turn on PaceBoat.paceOn to bring it back.
 //   SLING: hold the dumbbell hand's TRIGGER, pull back, let go: you launch toward your other hand (with one
 //          controller: toward where you pressed). It needs curl power, which sets the reach (up to 30 m) and is
 //          used up. There is no free hop: in the first test, free 5 m hops beat rowing and replaced the workout.
@@ -37,6 +38,10 @@ public class LocomotionTechnique : MonoBehaviour
     public float powerBoost = 0.6f;
     [Tooltip("Vibration while pulling, before the dumbbell's weight and the slope scale it.")]
     public float pullBuzz = 0.15f;
+    [Tooltip("Speed (m/s) each curl adds with a 5 kg dumbbell (scales with the square root of the mass), so curling keeps you moving.")]
+    public float curlPush = 1.2f;
+    [Tooltip("Seconds to ease your height onto the ground, so bumps in the road don't jolt you.")]
+    public float heightSmoothSeconds = 0.06f;
 
     [Header("Hills")]
     [Tooltip("Extra heaviness per unit of slope (rise over run): a 0.2 slope (11 degrees) with 2.5 makes it 1.5x heavier.")]
@@ -99,7 +104,7 @@ public class LocomotionTechnique : MonoBehaviour
     Transform stoneHand, forkHand;
     OVRInput.Controller stoneCtrl, forkCtrl;
     float switchSince = -1f, hideStandAt = -1f, standYaw;
-    bool triggerHeld, turnArmed = true, everGrounded, wasBusy;
+    bool triggerHeld, turnArmed = true, everGrounded;
     bool forkIsAnchor;          // one controller: the fork is the spot where the trigger was pressed
     Vector3 slingAnchorLocal;   // ...stored in rig space
     Vector3 startPosition, standAnchorLocal, groundNormal = Vector3.up, rowVelocity;
@@ -143,6 +148,7 @@ public class LocomotionTechnique : MonoBehaviour
         if (beat == null) beat = gameObject.AddComponent<StrokeBeat>();
         beat.Init(hmd.transform);
         row.beatCheck = beat.IsOnBeat;
+        stone.CurlCounted += _ => CurlPush();
         row.StrokeStartedOnBeat += beat.PlayChime;
 
         pace = GetComponent<PaceBoat>();
@@ -184,14 +190,11 @@ public class LocomotionTechnique : MonoBehaviour
         float dt = Mathf.Min(Time.deltaTime, 0.05f);
         UpdateStoneHand();
 
-        bool busyWithTask = selectionTaskMeasure != null &&
-                            (selectionTaskMeasure.isTaskStart || selectionTaskMeasure.isCountdown);
-        if (busyWithTask && !wasBusy && pace.Running)
-        {
-            pace.ReachedStation();
-            hud.OnStation(section, pace.GapSeconds);
-        }
-        wasBusy = busyWithTask;
+        // Rowing pauses only while you hold a T in the station task (between touching "start" and "done"),
+        // so grabbing the T can't row you away. The course's original code never locks movement at stations;
+        // the earlier version of this file locked it from entering the zone, which left you stuck.
+        bool busyWithTask = selectionTaskMeasure != null && selectionTaskMeasure.donePanel != null &&
+                            selectionTaskMeasure.donePanel.activeSelf;
 
         // Dumbbell-hand trigger with hysteresis: press above 0.75, release below 0.4.
         float trig = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, stoneCtrl);
@@ -328,6 +331,17 @@ public class LocomotionTechnique : MonoBehaviour
         }
     }
 
+    // Every curl also pushes you forward (along your glide, or where you face when standing),
+    // so curling doesn't leave you standing still.
+    void CurlPush()
+    {
+        if (flying || !picked) return;
+        Vector3 dir = rowVelocity.sqrMagnitude > 0.25f ? rowVelocity : hmd.transform.forward;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 1e-4f) return;
+        row.AddPush(dir.normalized * curlPush * Mathf.Sqrt(Mathf.Max(0.5f, stone.mass) / 5f));
+    }
+
     void OnPicked()
     {
         picked = true;
@@ -451,7 +465,10 @@ public class LocomotionTechnique : MonoBehaviour
             bool canStand = g.normal.y >= minWalkableNormalY || step.sqrMagnitude < 1e-8f;
             if (canStand)
             {
-                transform.position += new Vector3(step.x, g.point.y - feet.y, step.z);
+                // Ease onto the ground height: small bumps are smoothed, big steps still follow quickly.
+                float dy = g.point.y - feet.y;
+                float ease = Mathf.Abs(dy) > 0.4f ? 1f : 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, heightSmoothSeconds));
+                transform.position += new Vector3(step.x, dy * ease, step.z);
                 grounded = everGrounded = true;
                 groundNormal = g.normal;
                 if (step.sqrMagnitude > 0f) row.AccountMove(step.magnitude);
@@ -758,16 +775,28 @@ public class LocomotionTechnique : MonoBehaviour
         }
         else if (other.CompareTag("objectInteractionTask"))
         {
+            if (pace != null && pace.Running) { pace.ReachedStation(); hud.OnStation(section, pace.GapSeconds); }
+            // Re-entering the zone in the middle of a part (after drifting out) must not reset it.
+            if (selectionTaskMeasure.completeCount > 0 || selectionTaskMeasure.donePanel.activeSelf) return;
             selectionTaskMeasure.isTaskStart = true;
             selectionTaskMeasure.scoreText.text = "";
             selectionTaskMeasure.partSumErr = 0f;
             selectionTaskMeasure.partSumTime = 0f;
-            // rotation: facing the user's entering direction
-            float tempValueY = other.transform.position.y > 0 ? 12 : 0;
-            Vector3 tmpTarget = new(hmd.transform.position.x, tempValueY, hmd.transform.position.z);
-            selectionTaskMeasure.taskUI.transform.LookAt(tmpTarget);
-            selectionTaskMeasure.taskUI.transform.Rotate(new Vector3(0, 180f, 0));
+            // The task is laid out for standing at the panel's centre: "start" and "done" are 0.7 m to the
+            // left and right, a little ahead, at waist height. You enter the zone at its edge and a glide can't
+            // stop exactly at the centre, so stop the glide and bring the panel to where you stand, facing the
+            // way you face (the course's code turned it to face you from the zone centre instead).
+            row.Stop();
+            Vector3 face = hmd.transform.forward;
+            face.y = 0f;
+            if (face.sqrMagnitude < 1e-4f) face = other.transform.position - BodyFeet();
+            face.y = 0f;
+            face = face.sqrMagnitude > 1e-4f ? face.normalized : Vector3.forward;
+            Transform ui = selectionTaskMeasure.taskUI.transform;
+            ui.position = BodyFeet() + face * 0.1f;
+            ui.rotation = Quaternion.LookRotation(face, Vector3.up);
             selectionTaskMeasure.taskStartPanel.SetActive(true);
+            if (hud != null) hud.Flash("station: touch START (left), DONE (right)", 4f);
         }
         else if (other.CompareTag("coin"))
         {

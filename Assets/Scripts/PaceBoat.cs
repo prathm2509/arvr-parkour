@@ -8,7 +8,8 @@ using UnityEngine;
 // LocomotionTechnique adds this component automatically and starts each section.
 public class PaceBoat : MonoBehaviour
 {
-    public bool paceOn = true;
+    [Tooltip("Off since the 9 Dec test: the user found it made the game harder to play.")]
+    public bool paceOn = false;
     [Tooltip("Pace (m/s) in sections 1, 2 and 3.")]
     public float[] speedBySection = { 2.6f, 2.2f, 3.0f };
     [Tooltip("Coins closer together than this (m) count as one point on the path.")]

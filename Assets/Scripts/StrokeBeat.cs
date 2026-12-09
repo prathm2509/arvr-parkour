@@ -7,7 +7,8 @@ using UnityEngine;
 // LocomotionTechnique adds this component automatically.
 public class StrokeBeat : MonoBehaviour
 {
-    public bool beatOn = true;
+    [Tooltip("Off since the 9 Dec test: the user found the clicks annoying. Turn on to bring the beat back.")]
+    public bool beatOn = false;
     [Tooltip("Strokes per minute in sections 1, 2 and 3.")]
     public float[] spmBySection = { 24f, 28f, 32f };
     [Tooltip("Seconds either side of a click that still count as on the beat.")]

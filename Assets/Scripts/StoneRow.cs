@@ -21,9 +21,11 @@ public class StoneRow : MonoBehaviour
 
     [Header("Glide")]
     [Tooltip("Speed (m/s) a pull adds per metre your hand travels, with no curl power, on flat ground, off the beat.")]
-    public float kick = 6f;
-    [Tooltip("How long the glide carries you (seconds for the speed to drop to about a third).")]
-    public float glideSeconds = 2.5f;
+    public float kick = 5f;
+    [Tooltip("How long the glide carries you (seconds for the speed to drop to about a third). Longer = smoother.")]
+    public float glideSeconds = 3.5f;
+    [Tooltip("Each push is fed into your speed over about this long (s) instead of all at once, so speed changes smoothly.")]
+    public float pushSmoothSeconds = 0.25f;
     [Tooltip("Hold the grip with your hand still for this long (s) to brake...")]
     public float brakeAfter = 0.35f;
     [Tooltip("...which then stops you this quickly (s).")]
@@ -75,6 +77,7 @@ public class StoneRow : MonoBehaviour
     readonly Hand[] hands = { new Hand(), new Hand() };
     Transform rig, head;
     bool inStroke, strokeOnBeat;
+    Vector3 pendingLocal;   // push not yet turned into speed (fed in smoothly)
     float strokeMult = 1f;
     float strokeTravel, quietTime, lastStrokeStart = -100f;
 
@@ -168,6 +171,7 @@ public class StoneRow : MonoBehaviour
         if (frozen)
         {
             glideLocal = Vector3.zero;
+            pendingLocal = Vector3.zero;
         }
         else
         {
@@ -175,12 +179,18 @@ public class StoneRow : MonoBehaviour
             {
                 Vector3 handVel = sum / n;
                 float mult = push * strokeMult;
-                glideLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
+                pendingLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
                 strokeTravel += handVel.magnitude * dt;
             }
 
+            // Feed the pending push into the speed smoothly.
+            Vector3 feed = pendingLocal * (1f - Mathf.Exp(-dt / Mathf.Max(0.02f, pushSmoothSeconds)));
+            glideLocal += feed;
+            pendingLocal -= feed;
+
             glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : glideSeconds));
-            if (!pulling && glideLocal.magnitude < 0.25f)
+            if (braking) pendingLocal = Vector3.zero;
+            if (!pulling && pendingLocal.sqrMagnitude < 0.01f && glideLocal.magnitude < 0.25f)
                 glideLocal = Vector3.MoveTowards(glideLocal, Vector3.zero, 0.6f * dt); // come to a clean stop
 
             // Turn the glide toward where you face (not when you look more than 100 degrees away).
@@ -237,7 +247,16 @@ public class StoneRow : MonoBehaviour
         glideLocal = Vector3.ClampMagnitude(local, maxSpeed);
     }
 
-    public void Stop() => glideLocal = Vector3.zero;
+    public void Stop() { glideLocal = Vector3.zero; pendingLocal = Vector3.zero; }
+
+    // An extra push (world space, m/s of speed), fed in smoothly like a pull. Used by curls.
+    public void AddPush(Vector3 worldDelta)
+    {
+        if (rig == null) return;
+        Vector3 local = rig.InverseTransformDirection(worldDelta);
+        local.y = 0f;
+        pendingLocal += local;
+    }
 
     void SetBuzz(Hand h, float amp)
     {

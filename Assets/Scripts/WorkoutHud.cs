@@ -100,7 +100,7 @@ public class WorkoutHud : MonoBehaviour
         if (showHint)
             return $"{Key}GRIP</color> + pull to chest: row\n" +
                    $"hold {Key}GRIP</color> still: brake\n" +
-                   $"{Key}CURL</color> (no buttons): power\n" +
+                   $"{Key}CURL</color> (no buttons): power + a push\n" +
                    $"{Key}TRIGGER</color>, pull back, let go: sling (needs power)";
 
         int filled = Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f);
@@ -114,7 +114,8 @@ public class WorkoutHud : MonoBehaviour
 
         string hill = heaviness > 1.2f ? "   <color=#FF6B6B>UPHILL: heavy</color>"
                     : heaviness < 0.85f ? "   <color=#7CFC9A>downhill: light</color>" : "";
-        string line3 = $"on beat {row.OnBeatStrokes} of {row.Strokes}{hill}";
+        string line3 = (beat != null && beat.Running ? $"on beat {row.OnBeatStrokes} of {row.Strokes}"
+                                                     : $"rows {row.Strokes}   curls {stone.CurlsCounted}") + hill;
 
         string line4 = "";
         if (pace != null && (pace.Running || pace.AtStation))
