@@ -1,46 +1,49 @@
+using System;
 using System.Collections;
 using UnityEngine;
 
-// The stone in your stone hand (demo version of Curl-Charged Stone).
-// Each curl (hand rises 25 cm above the bottom of the movement, then comes back down)
-// banks one step of energy, up to 3. The stone gets heavier as it fills:
-// it sags lower and trails further behind your hand.
+// The stone in your stone hand.
+// Each bicep curl adds one unit of charge (up to 3). Curls are counted with the strict rule from the
+// 29 Nov 2026 gym test (CurlCounter: 35 of 35 curls counted, 35 of 35 shoulder raises rejected).
+// The fuller the stone, the heavier it looks: it sags lower and trails further behind your hand
+// (sag + lag was the strongest weight cue in the 30 Nov cue study).
+// Rowing (StoneRow) spends the charge a little at a time; the slingshot spends all of it at once.
 // LocomotionTechnique adds this component automatically, so you don't need to add it by hand.
 public class StoneCharger : MonoBehaviour
 {
-    [Header("Curl detection")]
-    [Tooltip("How far (m) the hand must rise above the bottom of the curl for it to count.")]
-    public float countRise = 0.25f;
-    [Tooltip("After a counted curl, the hand must come back within this distance (m) of the bottom before the next curl can count.")]
-    public float rearmBand = 0.10f;
-    [Tooltip("Minimum seconds between two counted curls.")]
-    public float minInterval = 0.3f;
-    [Tooltip("How fast (m/s) the 'bottom of the curl' estimate creeps upward, so a changed arm posture doesn't break counting.")]
-    public float bottomCreep = 0.03f;
-    [Tooltip("No credit if the controller comes this close (m) to the headset (safety).")]
+    [Header("Charge")]
+    [Tooltip("Charge added by one counted curl.")]
+    public float chargePerCurl = 1f;
+    public float maxCharge = 3f;
+    [Tooltip("No credit if the controller comes this close (m) to the headset (safety). In 135 recorded curls the closest was 0.22 m.")]
     public float headSafetyRadius = 0.2f;
-    public int maxCurls = 3;
-    [Tooltip("Set by LocomotionTechnique: curls only count while you are standing and not aiming.")]
+    [Tooltip("Set by LocomotionTechnique: curls only count while the stone hand holds no button and you are on the ground.")]
     public bool chargingEnabled = true;
 
-    [Header("Look and feel (per charge level: empty, 1, 2, full)")]
+    [Header("Look and feel (by charge: empty, 1, 2, full; values in between are blended)")]
     public float[] sagByCurls = { 0f, 0.02f, 0.07f, 0.15f };
     public float[] lagByCurls = { 0.05f, 0.065f, 0.09f, 0.11f };
     public float maxGap = 0.25f;
 
     [Header("Debug (read only)")]
-    [SerializeField] int curls;
-    [SerializeField] float rise;
-    [SerializeField] bool armed = true;
+    [SerializeField] float charge;
+    [SerializeField] int curlsCounted;
+    [SerializeField] int curlsRejected;
+    [SerializeField] string lastRejectReason = "";
 
-    public int Curls => curls;
+    public float Charge => charge;
+    public float Fill => maxCharge > 0f ? charge / maxCharge : 0f;
+    public int Curls => Mathf.FloorToInt(charge + 0.001f); // whole units banked
+    public int CurlsCounted => curlsCounted;
+    public event Action CurlCounted;
 
+    readonly CurlCounter counter = new();
     Transform rig, hand, head;
     OVRInput.Controller ctrl;
-    float bottomY, lastCount = -10f, disarmedSince;
     Transform stoneVis;
     Renderer stoneRenderer;
     Vector3 stoneLocal, stoneVel;
+    float shownCharge = -1f;
     bool ready;
     Coroutine buzzRoutine;
 
@@ -51,72 +54,83 @@ public class StoneCharger : MonoBehaviour
         head = headTransform;
         ctrl = controller;
 
-        stoneVis = GameObject.CreatePrimitive(PrimitiveType.Sphere).transform;
-        stoneVis.name = "Stone";
-        Destroy(stoneVis.GetComponent<Collider>()); // purely visual, must not collect coins or block rays
-        stoneRenderer = stoneVis.GetComponent<Renderer>();
+        if (stoneVis == null)
+        {
+            stoneVis = GameObject.CreatePrimitive(PrimitiveType.Sphere).transform;
+            stoneVis.name = "Stone";
+            Destroy(stoneVis.GetComponent<Collider>()); // purely visual, must not collect coins or block rays
+            stoneRenderer = stoneVis.GetComponent<Renderer>();
+        }
 
         stoneLocal = rig.InverseTransformPoint(hand.position);
-        bottomY = HandHeight();
+        stoneVel = Vector3.zero;
+        counter.Reset();
         ready = true;
         UpdateLook();
     }
 
-    // Hand height relative to the head, measured in the rig's own space,
-    // so flying (which moves the rig) doesn't look like a curl.
-    float HandHeight()
+    // Move the stone to the other hand (used when only one controller is switched on).
+    public void SetHand(Transform stoneHand, OVRInput.Controller controller)
     {
-        return rig.InverseTransformPoint(hand.position).y - rig.InverseTransformPoint(head.position).y;
+        if (!ready) return;
+        if (controller != ctrl) OVRInput.SetControllerVibration(0f, 0f, ctrl);
+        hand = stoneHand;
+        ctrl = controller;
+        stoneLocal = rig.InverseTransformPoint(hand.position);
+        stoneVel = Vector3.zero;
+        counter.Reset();
     }
 
     void Update()
     {
         if (!ready) return;
         float dt = Mathf.Min(Time.deltaTime, 0.03f);
-        float y = HandHeight();
 
         if (!chargingEnabled)
         {
-            armed = true;
-            bottomY = y;
-            rise = 0f;
-        }
-        else if (armed)
-        {
-            bottomY = Mathf.Min(bottomY + bottomCreep * dt, y);
-            rise = y - bottomY;
-            if (rise > countRise && Time.time - lastCount > minInterval)
-            {
-                armed = false;
-                disarmedSince = Time.time;
-                lastCount = Time.time;
-                bool tooClose = Vector3.Distance(hand.position, head.position) < headSafetyRadius;
-                if (tooClose) Buzz(1f, 0.3f);                       // warning, no credit
-                else if (curls < maxCurls) { curls++; UpdateLook(); Buzz(0.6f, 0.12f); }
-                else Buzz(0.15f, 0.05f);                             // already full
-            }
+            counter.Reset(); // start fresh when counting resumes, so a half-finished movement can't count
         }
         else
         {
-            rise = y - bottomY;
-            // Re-arm when the hand comes back down, or after 3 s if the posture changed.
-            if (y < bottomY + rearmBand || Time.time - disarmedSince > 3f)
+            // Hand relative to the head in the real room (rig space), so moving the rig never looks like a curl.
+            Vector3 rel = rig.InverseTransformPoint(hand.position) - rig.InverseTransformPoint(head.position);
+            int result = counter.Step(rel);
+            if (result > 0)
             {
-                armed = true;
-                bottomY = y;
+                if (Vector3.Distance(hand.position, head.position) < headSafetyRadius)
+                {
+                    Buzz(1f, 0.3f); // too close to the face: warning, no credit
+                }
+                else if (charge < maxCharge - 0.001f)
+                {
+                    charge = Mathf.Min(maxCharge, charge + chargePerCurl);
+                    curlsCounted++;
+                    Buzz(0.6f, 0.12f);
+                    CurlCounted?.Invoke();
+                }
+                else
+                {
+                    Buzz(0.15f, 0.05f); // already full
+                }
+            }
+            else if (result < 0)
+            {
+                curlsRejected++;
+                lastRejectReason = counter.LastReason;
             }
         }
 
         UpdateStone(dt);
+        if (Mathf.Abs(shownCharge - charge) > 0.01f) UpdateLook();
     }
 
     // The stone chases a point one sag-length below the hand with critical damping
     // (no bounce): acceleration = w^2 (target - position) - 2 w velocity, with w = 2 / lag.
     void UpdateStone(float dt)
     {
-        int i = Mathf.Clamp(curls, 0, sagByCurls.Length - 1);
-        Vector3 target = rig.InverseTransformPoint(hand.position) + Vector3.down * sagByCurls[i];
-        float w = 2f / Mathf.Max(0.01f, lagByCurls[i]);
+        float level = Fill * (sagByCurls.Length - 1);
+        Vector3 target = rig.InverseTransformPoint(hand.position) + Vector3.down * Sample(sagByCurls, level);
+        float w = 2f / Mathf.Max(0.01f, Sample(lagByCurls, Fill * (lagByCurls.Length - 1)));
         Vector3 acc = w * w * (target - stoneLocal) - 2f * w * stoneVel;
         stoneVel += acc * dt;
         stoneLocal += stoneVel * dt;
@@ -127,19 +141,43 @@ public class StoneCharger : MonoBehaviour
         stoneVis.position = rig.TransformPoint(stoneLocal);
     }
 
+    static float Sample(float[] values, float x)
+    {
+        if (values == null || values.Length == 0) return 0f;
+        x = Mathf.Clamp(x, 0f, values.Length - 1);
+        int i = Mathf.FloorToInt(x);
+        if (i >= values.Length - 1) return values[values.Length - 1];
+        return Mathf.Lerp(values[i], values[i + 1], x - i);
+    }
+
     void UpdateLook()
     {
+        shownCharge = charge;
         if (stoneVis == null) return;
-        float f = curls / (float)Mathf.Max(1, maxCurls);
+        float f = Fill;
         stoneVis.localScale = Vector3.one * Mathf.Lerp(0.07f, 0.12f, f);
         stoneRenderer.material.color = Color.Lerp(new Color(0.55f, 0.55f, 0.6f), new Color(1f, 0.45f, 0.1f), f);
     }
 
+    // Use up to this much charge; returns how much was actually used.
+    public float Spend(float amount)
+    {
+        float used = Mathf.Clamp(amount, 0f, charge);
+        charge -= used;
+        return used;
+    }
+
+    public float SpendAll()
+    {
+        float used = charge;
+        charge = 0f;
+        return used;
+    }
+
     public void ResetCharge()
     {
-        curls = 0;
-        armed = true;
-        if (ready) bottomY = HandHeight();
+        charge = 0f;
+        counter.Reset();
         UpdateLook();
     }
 
