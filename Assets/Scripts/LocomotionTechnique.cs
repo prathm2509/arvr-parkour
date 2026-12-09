@@ -131,6 +131,9 @@ public class LocomotionTechnique : MonoBehaviour
     WorkoutHud hud;
     HoopStation hoop;
     CoinLayout layout;
+    River river;
+    bool inRiver;
+    AudioClip splash;
     bool padLocked;             // aiming from a jump pad: the launch follows the pad's arc
     Vector3 padPos, padAim;
     int hoopDoneSection = -1;
@@ -228,6 +231,11 @@ public class LocomotionTechnique : MonoBehaviour
         Hills hills = GetComponent<Hills>();
         if (hills == null) hills = gameObject.AddComponent<Hills>();
         hills.Build();
+
+        // The river experiment at the end of part 2's flat road.
+        river = GetComponent<River>();
+        if (river == null) river = gameObject.AddComponent<River>();
+        river.Build();
 
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.
@@ -368,6 +376,7 @@ public class LocomotionTechnique : MonoBehaviour
         UpdateHeaviness(dt);
 
         if (snapTurn && !aiming) SnapTurn();
+        UpdateRiver();
         KeepBodyUnderHead();
         UpdateWind(dt);
         UpdateShake();
@@ -818,6 +827,22 @@ public class LocomotionTechnique : MonoBehaviour
         hud.OnLand();
     }
 
+    // In the river: water drag on the glide, a splash and a message when you enter, logged in and out.
+    void UpdateRiver()
+    {
+        bool now = river != null && !flying && river.InRiver(BodyFeet());
+        row.waterDrag = now ? river.Drag : 0f;
+        if (now == inRiver) return;
+        inRiver = now;
+        float speed = rowVelocity.magnitude;
+        hud.Log(now ? "river_in" : "river_out", speed);
+        if (now)
+        {
+            hud.Flash("RIVER: water drag, row hard!", 2.5f);
+            if (impactSource != null && splash != null) impactSource.PlayOneShot(splash, Mathf.Clamp01(0.3f + speed / 8f));
+        }
+    }
+
     bool Shaking => landingShake && Time.time - shakeStart < shakeSeconds;
 
     // The landing stumble, applied to the rig's tracking space (only what you see and your hands move;
@@ -895,6 +920,18 @@ public class LocomotionTechnique : MonoBehaviour
         impactSource = hmd.AddComponent<AudioSource>();
         impactSource.playOnAwake = false;
         impactSource.spatialBlend = 0f;
+
+        var sp = new float[rate / 2]; // a splash: a burst of bright noise that fades
+        float hp = 0f, prev = 0f;
+        for (int i = 0; i < sp.Length; i++)
+        {
+            float s = i / (float)rate;
+            float white = (float)rng.NextDouble() * 2f - 1f;
+            hp = 0.85f * (hp + white - prev); prev = white; // high-passed: hissy, watery
+            sp[i] = hp * 0.7f * Mathf.Exp(-6f * s) * Mathf.Min(1f, s * 60f);
+        }
+        splash = AudioClip.Create("Splash", sp.Length, 1, rate, false);
+        splash.SetData(sp, 0);
     }
 
     // Raycast along one flight step, ignoring our own colliders, triggers, coins, banners and station zones.

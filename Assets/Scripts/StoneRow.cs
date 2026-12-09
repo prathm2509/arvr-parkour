@@ -34,6 +34,8 @@ public class StoneRow : MonoBehaviour
     public float idleBrakeAfter = 2.2f;
     [Tooltip("Set by LocomotionTechnique each frame: brake now (e.g. while you lift a curl).")]
     public bool externalBrake = false;
+    [Tooltip("Set by LocomotionTechnique each frame: quadratic water drag while you're in the river (0 elsewhere).")]
+    public float waterDrag = 0f;
     public float maxSpeed = 9f;
     [Tooltip("How fast the glide turns toward where you face (degrees per second).")]
     public float steerDegreesPerSecond = 45f;
@@ -204,6 +206,13 @@ public class StoneRow : MonoBehaviour
 
             glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : (rollingDownhill ? glideSeconds * 2f : glideSeconds)));
             if (braking) pendingLocal = Vector3.zero;
+
+            // Water: slowing grows with the square of your speed (row harder to go faster, never pushed back).
+            if (waterDrag > 0f)
+            {
+                float sp = glideLocal.magnitude;
+                if (sp > 1e-3f) glideLocal = glideLocal / sp * Mathf.Max(0f, sp - waterDrag * sp * sp * dt);
+            }
             if (!pulling && pendingLocal.sqrMagnitude < 0.01f && glideLocal.magnitude < 0.25f)
                 glideLocal = Vector3.MoveTowards(glideLocal, Vector3.zero, 0.6f * dt); // come to a clean stop
 
