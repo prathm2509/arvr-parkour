@@ -16,8 +16,8 @@ using UnityEngine;
 //   HILLS: uphill the dumbbell sags and trails more and each pull gives less; downhill the opposite.
 //   PACE:  a glowing orb runs each section's coin line at a target pace; the label shows your gap.
 //   SLING: hold the dumbbell hand's TRIGGER, pull back, let go: you launch toward your other hand (with one
-//          controller: toward where you pressed). Power sets the reach (up to 30 m) and is used up;
-//          with no power you get a free short hop (up to 5 m).
+//          controller: toward where you pressed). It needs curl power, which sets the reach (up to 30 m) and is
+//          used up. There is no free hop: in the first test, free 5 m hops beat rowing and replaced the workout.
 //   A or X while flying = stop and drop.  B or Y = respawn (sandbox).  Thumbstick left/right = snap turn.
 //
 // You follow the ground (roads, hills, bridges) and fall off edges. Trees and buildings don't block you,
@@ -56,11 +56,8 @@ public class LocomotionTechnique : MonoBehaviour
     public float gravity = 9.81f;
     [Tooltip("Reach (m) at a 45 degree launch for charge 0, 1, 2, 3 (charge 3 = a full set with 5 kg).")]
     public float[] reachByCurls = { 0f, 7f, 15f, 30f };
-    [Tooltip("Below this charge, the slingshot gives the free hop instead.")]
+    [Tooltip("The slingshot needs at least this charge (0.5 = 2 curls with 5 kg, 1 curl with 10 kg).")]
     public float minLaunchCharge = 0.5f;
-    public float maxFreeHop = 5f;
-    [Tooltip("Pull length (m) that gives the full free hop with no power.")]
-    public float pullForFullHop = 0.5f;
     [Tooltip("With power, the pull must be at least this long (m) to launch.")]
     public float pullClick = 0.25f;
     public float minAngle = 10f;
@@ -210,6 +207,8 @@ public class LocomotionTechnique : MonoBehaviour
         float push = (1f + powerBoost * stone.Power) / Mathf.Max(0.3f, heaviness);
         float buzz = Mathf.Clamp01(pullBuzz * heaviness * (0.6f + 0.08f * stone.mass));
 
+        row.beatPeriod = beat.Running ? 60f / Mathf.Max(1f, beat.Spm) : 0f;
+
         bool moving = false;
         if (flying)
         {
@@ -234,7 +233,11 @@ public class LocomotionTechnique : MonoBehaviour
         }
         else
         {
-            if (pressed && picked && !row.IsPulling) StartAim();
+            if (pressed && picked && !row.IsPulling)
+            {
+                if (stone.Charge >= minLaunchCharge) StartAim();
+                else hud.Flash("sling needs power: curl first");
+            }
 
             // You keep gliding while you aim, but can't add speed.
             rowVelocity = row.Tick(dt, push, buzz, picked && !aiming, false);
@@ -256,7 +259,7 @@ public class LocomotionTechnique : MonoBehaviour
                     HideAim();
                     if (TryGetLaunch(PullBeforeRelease(), out Vector3 v, out float reach))
                     {
-                        float spent = stone.Charge >= minLaunchCharge ? stone.SpendAll() : 0f;
+                        float spent = stone.SpendAll();
                         Launch(v);
                         hud.OnLaunch(reach, spent);
                     }
@@ -587,16 +590,8 @@ public class LocomotionTechnique : MonoBehaviour
         float angle = Mathf.Clamp(Mathf.Atan2(pull.y, flat.magnitude) * Mathf.Rad2Deg, minAngle, maxAngle);
 
         float c = stone.Charge;
-        if (c < minLaunchCharge)
-        {
-            reach = Mathf.Clamp01(length / pullForFullHop) * maxFreeHop; // short is free
-            if (reach < 0.5f) return false;
-        }
-        else
-        {
-            if (length < pullClick) return false;                         // far is earned
-            reach = SampleReach(c);
-        }
+        if (c < minLaunchCharge || length < pullClick) return false; // no power or too short a pull: no launch
+        reach = SampleReach(c);
 
         // Projectile: speed^2 = g * reach-at-45-degrees; the chosen angle then sets the real range.
         float speed = Mathf.Sqrt(gravity * reach);

@@ -45,6 +45,11 @@ cp launcher/build/outputs/apk/release/launcher-release.apk "$PROJ/Builds/VRParko
 ls -la "$PROJ/Builds/VRParkour.apk"
 
 echo "[4/5] Install on the headset"
+# Installing closes the running game, so don't do it while someone may be playing.
+if [ -n "$("$ADB" shell pidof "$APP" 2>/dev/null | tr -d '\r')" ] && [ "${FORCE_INSTALL:-0}" != "1" ]; then
+  echo "NOT INSTALLED: the game is running on the headset. Close it, then: \"$ADB\" install -r Builds/VRParkour.apk"
+  exit 0
+fi
 "$ADB" install -r "$PROJ/Builds/VRParkour.apk"
 
 echo "[5/5] Start the game"

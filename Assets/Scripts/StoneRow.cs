@@ -33,6 +33,12 @@ public class StoneRow : MonoBehaviour
     public float steerDegreesPerSecond = 45f;
     [Tooltip("Push multiplier for a pull that starts on the beat.")]
     public float onBeatBonus = 1.3f;
+    [Tooltip("Push multiplier for a pull that starts much too early (rushing the beat with quick flicks).")]
+    public float rushedPenalty = 0.5f;
+    [Tooltip("A pull counts as rushed if it starts within this fraction of a beat after the previous pull.")]
+    public float rushedFraction = 0.6f;
+    [Tooltip("Seconds between beats while the beat runs, 0 otherwise (set by LocomotionTechnique).")]
+    public float beatPeriod = 0f;
 
     [Header("Debug (read only)")]
     [SerializeField] bool pulling;
@@ -53,6 +59,8 @@ public class StoneRow : MonoBehaviour
     public bool AnyGrip => hands[0].grip || hands[1].grip;
     public event Action<float, bool> StrokeFinished; // hand travel (m), started on the beat
     public event Action StrokeStartedOnBeat;
+    public string LastStrokeFeedback { get; private set; } = "";   // "on the beat!" / "early: wait for the beat"
+    public float LastStrokeTime { get; private set; } = -100f;
     public Func<float, bool> beatCheck;              // set by LocomotionTechnique: is this time on the beat?
 
     class Hand
@@ -67,6 +75,7 @@ public class StoneRow : MonoBehaviour
     readonly Hand[] hands = { new Hand(), new Hand() };
     Transform rig, head;
     bool inStroke, strokeOnBeat;
+    float strokeMult = 1f;
     float strokeTravel, quietTime, lastStrokeStart = -100f;
 
     public void Init(Transform rigRoot, Transform headTransform,
@@ -144,8 +153,12 @@ public class StoneRow : MonoBehaviour
             strokeTravel = 0f;
             float now = Time.time;
             strokeOnBeat = beatCheck != null && beatCheck(now);
-            if (strokeOnBeat) StrokeStartedOnBeat?.Invoke();
             float interval = now - lastStrokeStart;
+            bool rushed = !strokeOnBeat && beatPeriod > 0f && interval < rushedFraction * beatPeriod;
+            strokeMult = strokeOnBeat ? onBeatBonus : rushed ? rushedPenalty : 1f;
+            LastStrokeFeedback = strokeOnBeat ? "on the beat!" : rushed ? "early: wait for the beat" : "";
+            LastStrokeTime = now;
+            if (strokeOnBeat) StrokeStartedOnBeat?.Invoke();
             if (interval > 0.5f && interval < 6f)
                 strokesPerMinute = strokesPerMinute <= 0f ? 60f / interval : Mathf.Lerp(strokesPerMinute, 60f / interval, 0.35f);
             lastStrokeStart = now;
@@ -161,7 +174,7 @@ public class StoneRow : MonoBehaviour
             if (pulling)
             {
                 Vector3 handVel = sum / n;
-                float mult = push * (strokeOnBeat ? onBeatBonus : 1f);
+                float mult = push * strokeMult;
                 glideLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
                 strokeTravel += handVel.magnitude * dt;
             }

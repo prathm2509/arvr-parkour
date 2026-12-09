@@ -39,6 +39,8 @@ public class WorkoutHud : MonoBehaviour
     bool finished, picked;
     string mode = "";
     string paceResults = "";
+    string flashText = "";
+    float flashUntil = -1f;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture; // dots as decimal points on any phone locale
 
@@ -99,7 +101,7 @@ public class WorkoutHud : MonoBehaviour
             return $"{Key}GRIP</color> + pull to chest: row\n" +
                    $"hold {Key}GRIP</color> still: brake\n" +
                    $"{Key}CURL</color> (no buttons): power\n" +
-                   $"{Key}TRIGGER</color>, pull back, let go: sling";
+                   $"{Key}TRIGGER</color>, pull back, let go: sling (needs power)";
 
         int filled = Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f);
         string bar = new string('|', filled) + new string('.', 12 - filled);
@@ -122,7 +124,13 @@ public class WorkoutHud : MonoBehaviour
                                 : $"<color=#7CFC9A>{(-gap).ToString("0.0", Inv)} s ahead</color>";
             line4 = (pace.AtStation ? "pace result: " : "pace: ") + g;
         }
-        return line1 + "\n" + line2 + "\n" + line3 + (line4.Length > 0 ? "\n" + line4 : "");
+        // One extra line for a moment: a message, or how the last stroke landed on the beat.
+        string line5 = "";
+        if (Time.time < flashUntil) line5 = $"<color=#FFD54A>{flashText}</color>";
+        else if (row.LastStrokeFeedback.Length > 0 && Time.time - row.LastStrokeTime < 1.2f)
+            line5 = row.LastStrokeFeedback.StartsWith("on") ? $"<color=#7CFC9A>{row.LastStrokeFeedback}</color>"
+                                                              : $"<color=#FF6B6B>{row.LastStrokeFeedback}</color>";
+        return line1 + "\n" + line2 + "\n" + line3 + (line4.Length > 0 ? "\n" + line4 : "") + (line5.Length > 0 ? "\n" + line5 : "");
     }
 
     string SummaryText()
@@ -138,6 +146,7 @@ public class WorkoutHud : MonoBehaviour
     float MovingPercent() => activeTime > 0.5f ? 100f * movingTime / activeTime : 0f;
 
     public void OnPick(float mass) => Log("pick", mass);
+    public void Flash(string text, float seconds = 1.5f) { flashText = text; flashUntil = Time.time + seconds; }
     public void OnLaunch(float reach, float joulesSpent) { launches++; Log("launch", reach, joulesSpent); }
     public void OnLand() => Log("land", 0f);
     public void OnRespawn() => Log("respawn", 0f);
