@@ -1,12 +1,13 @@
 using System;
 using UnityEngine;
 
-// Stone Row: rowing moves you.
-// Hold GRIP and pull your hand(s) toward your chest: you glide forward, but only while the pull lasts,
-// so you stop a moment after your hands stop. Your body moves the opposite way to your hands, like
-// pulling yourself along a rope: pull straight back to go straight, turn your body or pull at an
-// angle to steer. Two hands = the full row; one hand = a one-arm row (handy with one controller).
-// A charged stone carries you further per stroke, and those extra metres slowly use the charge up.
+// Stone Row: rowing moves you, like a boat.
+// Hold GRIP and pull your hand(s) toward your chest: each pull adds speed, and you keep gliding between pulls,
+// slowing down gently. Keep a steady stroke rhythm to keep your speed. To brake, hold the grip with your hand still.
+// The glide turns slowly toward where you face, and a pull at an angle pushes you that way.
+// Two hands = the full row; one hand = a one-arm row (handy with one controller).
+// Each pull's push is scaled by your curl power, the slope (uphill pulls give less) and the beat
+// (a pull that starts on the beat gives a bonus).
 // LocomotionTechnique adds this component automatically and calls Tick once per frame.
 public class StoneRow : MonoBehaviour
 {
@@ -15,36 +16,44 @@ public class StoneRow : MonoBehaviour
     public float startPullSpeed = 0.35f;
     [Tooltip("It stops counting when it slows below this (m/s).")]
     public float stopPullSpeed = 0.15f;
-    [Tooltip("A stroke that carries you less than this (m) still moves you but isn't counted as a stroke.")]
-    public float minStrokeDistance = 0.4f;
+    [Tooltip("A pull shorter than this (m of hand travel) still pushes you but isn't counted as a stroke.")]
+    public float minStrokeHandTravel = 0.15f;
 
-    [Header("Distance per stroke")]
-    [Tooltip("Metres you travel per metre of hand pull with an empty stone.")]
-    public float baseGain = 5f;
-    [Tooltip("Extra metres per metre of hand pull for each unit of charge (a full stone has 3).")]
-    public float gainPerCharge = 1.5f;
-    [Tooltip("Top speed (m/s) while pulling.")]
-    public float maxSpeed = 7f;
-    [Tooltip("Seconds to ease your speed in and out (smaller = snappier).")]
-    public float easeTime = 0.06f;
-    [Tooltip("How many bonus metres (the part beyond what an empty stone gives) one unit of charge pays for.")]
-    public float bonusMetresPerCharge = 12f;
-
-    [Header("Haptics while pulling (empty stone -> full stone)")]
-    public float pullBuzzEmpty = 0.05f;
-    public float pullBuzzFull = 0.3f;
+    [Header("Glide")]
+    [Tooltip("Speed (m/s) a pull adds per metre your hand travels, with no curl power, on flat ground, off the beat.")]
+    public float kick = 6f;
+    [Tooltip("How long the glide carries you (seconds for the speed to drop to about a third).")]
+    public float glideSeconds = 2.5f;
+    [Tooltip("Hold the grip with your hand still for this long (s) to brake...")]
+    public float brakeAfter = 0.35f;
+    [Tooltip("...which then stops you this quickly (s).")]
+    public float brakeSeconds = 0.35f;
+    public float maxSpeed = 9f;
+    [Tooltip("How fast the glide turns toward where you face (degrees per second).")]
+    public float steerDegreesPerSecond = 45f;
+    [Tooltip("Push multiplier for a pull that starts on the beat.")]
+    public float onBeatBonus = 1.3f;
 
     [Header("Debug (read only)")]
     [SerializeField] bool pulling;
+    [SerializeField] bool braking;
     [SerializeField] int strokes;
+    [SerializeField] int onBeatStrokes;
+    [SerializeField] float strokesPerMinute;
     [SerializeField] float metresRowed;
-    [SerializeField] Vector3 bodyVelocityLocal;
+    [SerializeField] Vector3 glideLocal;
 
     public bool IsPulling => pulling;
+    public bool IsBraking => braking;
     public int Strokes => strokes;
+    public int OnBeatStrokes => onBeatStrokes;
+    public float StrokesPerMinute => strokesPerMinute;
     public float MetresRowed => metresRowed;
+    public float Speed => glideLocal.magnitude;
     public bool AnyGrip => hands[0].grip || hands[1].grip;
-    public event Action<float> StrokeFinished; // metres travelled in the stroke
+    public event Action<float, bool> StrokeFinished; // hand travel (m), started on the beat
+    public event Action StrokeStartedOnBeat;
+    public Func<float, bool> beatCheck;              // set by LocomotionTechnique: is this time on the beat?
 
     class Hand
     {
@@ -52,13 +61,13 @@ public class StoneRow : MonoBehaviour
         public OVRInput.Controller ctrl;
         public Vector3 prev, vel;
         public bool hasPrev, grip, pulling;
-        public float buzz = -1f;
+        public float still, buzz = -1f;
     }
 
     readonly Hand[] hands = { new Hand(), new Hand() };
     Transform rig, head;
-    bool inStroke;
-    float strokeDistance, quietTime;
+    bool inStroke, strokeOnBeat;
+    float strokeTravel, quietTime, lastStrokeStart = -100f;
 
     public void Init(Transform rigRoot, Transform headTransform,
                      Transform leftHand, OVRInput.Controller leftCtrl,
@@ -76,15 +85,20 @@ public class StoneRow : MonoBehaviour
         return false;
     }
 
-    // Call once per frame. charge and fill (0..1) come from the stone. allowed = false (aiming,
-    // flying, at a station) stops rowing at once. Returns your velocity in world space (horizontal).
-    public Vector3 Tick(float dt, float charge, float fill, bool allowed)
+    // Call once per frame.
+    //   push:          multiplier for each pull (curl power x slope, from LocomotionTechnique)
+    //   pullBuzz:      vibration strength while pulling (heavier dumbbell / uphill = stronger)
+    //   pullsAllowed:  false while aiming the slingshot (you keep gliding but can't add speed)
+    //   frozen:        true while flying or at a station (no glide at all)
+    // Returns your velocity in world space (horizontal).
+    public Vector3 Tick(float dt, float push, float pullBuzz, bool pullsAllowed, bool frozen)
     {
         if (rig == null) return Vector3.zero;
         dt = Mathf.Clamp(dt, 1e-4f, 0.05f);
         Vector3 headLocal = rig.InverseTransformPoint(head.position);
         Vector3 sum = Vector3.zero;
         int n = 0;
+        bool anyStillGrip = false;
 
         foreach (Hand h in hands)
         {
@@ -101,7 +115,7 @@ public class StoneRow : MonoBehaviour
                 h.vel = Vector3.zero;
                 h.hasPrev = tracked;
                 h.pulling = false;
-                SetBuzz(h, 0f);
+                h.still = 0f;
                 continue;
             }
             Vector3 raw = (local - h.prev) / dt;
@@ -112,59 +126,105 @@ public class StoneRow : MonoBehaviour
             Vector3 flat = new(h.vel.x, 0f, h.vel.z);
             Vector3 toBody = new(headLocal.x - local.x, 0f, headLocal.z - local.z);
             float pull = toBody.sqrMagnitude > 0.0025f ? Vector3.Dot(flat, toBody.normalized) : 0f;
-            h.pulling = allowed && h.grip && (h.pulling ? pull > stopPullSpeed : pull > startPullSpeed);
+            h.pulling = pullsAllowed && !frozen && h.grip && (h.pulling ? pull > stopPullSpeed : pull > startPullSpeed);
             if (h.pulling) { sum += flat; n++; }
+
+            // Brake: grip held, hand (almost) still.
+            if (h.grip && !h.pulling && h.vel.magnitude < 0.12f) h.still += dt; else h.still = 0f;
+            if (h.still > brakeAfter) anyStillGrip = true;
         }
 
         pulling = n > 0;
-        float gain = baseGain + gainPerCharge * Mathf.Max(0f, charge);
-        Vector3 target = pulling ? Vector3.ClampMagnitude(-(sum / n) * gain, maxSpeed) : Vector3.zero;
-        if (!allowed) bodyVelocityLocal = Vector3.zero;
-        else bodyVelocityLocal = Vector3.Lerp(bodyVelocityLocal, target, 1f - Mathf.Exp(-dt / Mathf.Max(0.001f, easeTime)));
+        braking = anyStillGrip && !pulling;
 
-        // Haptics: a steady hum on each pulling hand, stronger with a fuller (heavier) stone.
-        float amp = Mathf.Round(Mathf.Lerp(pullBuzzEmpty, pullBuzzFull, fill) * 20f) / 20f;
+        // Stroke start: stroke rate and beat check.
+        if (pulling && !inStroke)
+        {
+            inStroke = true;
+            strokeTravel = 0f;
+            float now = Time.time;
+            strokeOnBeat = beatCheck != null && beatCheck(now);
+            if (strokeOnBeat) StrokeStartedOnBeat?.Invoke();
+            float interval = now - lastStrokeStart;
+            if (interval > 0.5f && interval < 6f)
+                strokesPerMinute = strokesPerMinute <= 0f ? 60f / interval : Mathf.Lerp(strokesPerMinute, 60f / interval, 0.35f);
+            lastStrokeStart = now;
+        }
+        if (Time.time - lastStrokeStart > 6f) strokesPerMinute = Mathf.MoveTowards(strokesPerMinute, 0f, 10f * dt);
+
+        if (frozen)
+        {
+            glideLocal = Vector3.zero;
+        }
+        else
+        {
+            if (pulling)
+            {
+                Vector3 handVel = sum / n;
+                float mult = push * (strokeOnBeat ? onBeatBonus : 1f);
+                glideLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
+                strokeTravel += handVel.magnitude * dt;
+            }
+
+            glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : glideSeconds));
+            if (!pulling && glideLocal.magnitude < 0.25f)
+                glideLocal = Vector3.MoveTowards(glideLocal, Vector3.zero, 0.6f * dt); // come to a clean stop
+
+            // Turn the glide toward where you face (not when you look more than 100 degrees away).
+            Vector3 face = rig.InverseTransformDirection(head.forward);
+            face.y = 0f;
+            if (glideLocal.sqrMagnitude > 0.04f && face.sqrMagnitude > 0.01f)
+            {
+                float angle = Vector3.Angle(glideLocal, face);
+                if (angle < 100f)
+                    glideLocal = Vector3.RotateTowards(glideLocal, face.normalized * glideLocal.magnitude,
+                                                       steerDegreesPerSecond * Mathf.Deg2Rad * dt, 0f);
+            }
+            glideLocal = Vector3.ClampMagnitude(glideLocal, maxSpeed);
+        }
+
+        // Haptics: a steady hum on each pulling hand.
+        float amp = Mathf.Round(Mathf.Clamp01(pullBuzz) * 20f) / 20f;
         foreach (Hand h in hands) SetBuzz(h, h.pulling ? amp : 0f);
 
-        // Stroke bookkeeping, for the stats and the log.
-        float speed = bodyVelocityLocal.magnitude;
-        if (pulling)
-        {
-            if (!inStroke) { inStroke = true; strokeDistance = 0f; }
-            quietTime = 0f;
-        }
+        // Stroke end, for the stats and the log.
         if (inStroke)
         {
-            strokeDistance += speed * dt;
-            if (!pulling)
+            if (pulling) quietTime = 0f;
+            else
             {
                 quietTime += dt;
                 if (quietTime > 0.15f)
                 {
                     inStroke = false;
-                    if (strokeDistance >= minStrokeDistance)
+                    if (strokeTravel >= minStrokeHandTravel)
                     {
                         strokes++;
-                        StrokeFinished?.Invoke(strokeDistance);
+                        if (strokeOnBeat) onBeatStrokes++;
+                        StrokeFinished?.Invoke(strokeTravel, strokeOnBeat);
                     }
                 }
             }
         }
 
-        Vector3 world = rig.TransformDirection(bodyVelocityLocal);
+        Vector3 world = rig.TransformDirection(glideLocal);
         world.y = 0f;
         return world;
     }
 
-    // LocomotionTechnique reports the distance you actually travelled this frame (after the ground
-    // check). Returns how much stone charge that distance used: only the bonus metres cost charge.
-    public float AccountMove(float moved, float charge)
+    // Distance you actually travelled this frame (after the ground check), for the stats.
+    public void AccountMove(float moved) => metresRowed += moved;
+
+    // Set the glide directly, e.g. to carry some speed out of a slingshot landing.
+    public void SetVelocity(Vector3 world)
     {
-        metresRowed += moved;
-        float gain = baseGain + gainPerCharge * Mathf.Max(0f, charge);
-        float bonus = moved * (gain - baseGain) / gain;
-        return bonus / Mathf.Max(0.01f, bonusMetresPerCharge);
+        if (rig == null) return;
+        Vector3 local = rig.InverseTransformDirection(world);
+        local.y = 0f;
+        glideLocal = Vector3.ClampMagnitude(local, maxSpeed);
     }
+
+    public void Stop() => glideLocal = Vector3.zero;
 
     void SetBuzz(Hand h, float amp)
     {

@@ -1,18 +1,23 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
 
-// Stone Row with the Curl-Charged Stone (progress demo, December 2026).
+// Stone Row with dumbbell power (progress demo, December 2026).
 //
-// Every move works with ONE controller or TWO. With one, it becomes your stone hand.
-//   ROW:   hold GRIP and pull your hand(s) to your chest. You glide forward only while you pull.
-//          Pull at an angle or turn your body to steer. Two hands = full row, one hand = one-arm row.
-//   CURL:  with no button pressed on the stone hand, do a bicep curl. Each curl adds one unit of charge
-//          (max 3): the stone grows, glows, sags lower and trails further behind your hand.
-//          A charged stone makes every stroke carry you further; those extra metres use the charge up.
-//   SLING: hold the stone hand's TRIGGER, pull back, let go. You launch toward your other hand
-//          (with one controller: toward the spot where you pressed the trigger). Pull level = low skim,
-//          pull downward = high arc. A charged stone throws far (up to 30 m) and is used up;
-//          an empty stone gives a free short hop (up to 5 m).
+// Every move works with ONE controller or TWO. With one, it becomes your dumbbell hand.
+//   START: a rack with 2, 5 and 10 kg dumbbells appears in front of you. Touch one with the controller
+//          (or squeeze the grip next to it) to pick it up. It stays in your hand, sagging and trailing behind
+//          your hand like the gym test's dumbbells. Rowing starts once you hold one.
+//   ROW:   hold GRIP and pull your hand(s) to your chest. Each pull adds speed and you glide like a boat.
+//          Hold the grip with your hand still to brake. The glide turns toward where you face.
+//   BEAT:  a click sets the stroke rate (24, 28, 32 strokes per minute in sections 1-3). A pull that starts
+//          on the click pushes 30% harder and chimes.
+//   CURL:  with no button pressed on the dumbbell hand, curl. Each curl banks energy (mass x g x lift height),
+//          up to a full set of 12. Power makes every pull push harder and slowly wears off (45 s from full).
+//   HILLS: uphill the dumbbell sags and trails more and each pull gives less; downhill the opposite.
+//   PACE:  a glowing orb runs each section's coin line at a target pace; the label shows your gap.
+//   SLING: hold the dumbbell hand's TRIGGER, pull back, let go: you launch toward your other hand (with one
+//          controller: toward where you pressed). Power sets the reach (up to 30 m) and is used up;
+//          with no power you get a free short hop (up to 5 m).
 //   A or X while flying = stop and drop.  B or Y = respawn (sandbox).  Thumbstick left/right = snap turn.
 //
 // You follow the ground (roads, hills, bridges) and fall off edges. Trees and buildings don't block you,
@@ -24,8 +29,20 @@ public class LocomotionTechnique : MonoBehaviour
     public GameObject hmd;
 
     [Header("Hands")]
-    [Tooltip("With both controllers on, the stone sits in the right hand (untick for left). With one controller, the stone goes to whichever one is on.")]
+    [Tooltip("With both controllers on, the dumbbell sits in the right hand (untick for left). With one controller, it goes to whichever one is on.")]
     public bool rightHanded = true;
+
+    [Header("Rowing")]
+    [Tooltip("How much harder each pull pushes per unit of curl power (a full set with 5 kg = power 1, with 10 kg = 2).")]
+    public float powerBoost = 0.6f;
+    [Tooltip("Vibration while pulling, before the dumbbell's weight and the slope scale it.")]
+    public float pullBuzz = 0.15f;
+
+    [Header("Hills")]
+    [Tooltip("Extra heaviness per unit of slope (rise over run): a 0.2 slope (11 degrees) with 2.5 makes it 1.5x heavier.")]
+    public float hillGain = 2.5f;
+    public float minHeaviness = 0.6f;
+    public float maxHeaviness = 2f;
 
     [Header("Ground")]
     [Tooltip("You can row up steps and slopes this high (m) in one move.")]
@@ -37,14 +54,14 @@ public class LocomotionTechnique : MonoBehaviour
 
     [Header("Slingshot")]
     public float gravity = 9.81f;
-    [Tooltip("Reach (m) at a 45 degree launch for charge 0, 1, 2, 3 (in between is blended).")]
+    [Tooltip("Reach (m) at a 45 degree launch for charge 0, 1, 2, 3 (charge 3 = a full set with 5 kg).")]
     public float[] reachByCurls = { 0f, 7f, 15f, 30f };
-    [Tooltip("Below this much charge, the slingshot gives the free hop instead.")]
+    [Tooltip("Below this charge, the slingshot gives the free hop instead.")]
     public float minLaunchCharge = 0.5f;
     public float maxFreeHop = 5f;
-    [Tooltip("Pull length (m) that gives the full free hop with an empty stone.")]
+    [Tooltip("Pull length (m) that gives the full free hop with no power.")]
     public float pullForFullHop = 0.5f;
-    [Tooltip("With a charged stone, the pull must be at least this long (m) to launch.")]
+    [Tooltip("With power, the pull must be at least this long (m) to launch.")]
     public float pullClick = 0.25f;
     public float minAngle = 10f;
     public float maxAngle = 60f;
@@ -59,9 +76,12 @@ public class LocomotionTechnique : MonoBehaviour
 
     [Header("Debug (read only)")]
     [SerializeField] string mode;
+    [SerializeField] bool picked;
     [SerializeField] bool aiming;
     [SerializeField] bool flying;
     [SerializeField] bool grounded;
+    [SerializeField] float heaviness = 1f;
+    [SerializeField] int section;
     [SerializeField] Vector3 velocity;
     [SerializeField] float flightTime;
 
@@ -74,15 +94,18 @@ public class LocomotionTechnique : MonoBehaviour
     OVRCameraRig rig;
     StoneCharger stone;
     StoneRow row;
+    StrokeBeat beat;
+    PaceBoat pace;
+    DumbbellStand stand;
     WorkoutHud hud;
     CapsuleCollider body;
     Transform stoneHand, forkHand;
     OVRInput.Controller stoneCtrl, forkCtrl;
-    float switchSince = -1f;
-    bool triggerHeld, turnArmed = true, everGrounded;
+    float switchSince = -1f, hideStandAt = -1f, standYaw;
+    bool triggerHeld, turnArmed = true, everGrounded, wasBusy;
     bool forkIsAnchor;          // one controller: the fork is the spot where the trigger was pressed
     Vector3 slingAnchorLocal;   // ...stored in rig space
-    Vector3 startPosition;
+    Vector3 startPosition, standAnchorLocal, groundNormal = Vector3.up, rowVelocity;
     LineRenderer arcLine, bandLine;
     Transform landingMarker;
     readonly List<float> pullTimes = new();
@@ -112,14 +135,30 @@ public class LocomotionTechnique : MonoBehaviour
         stone = GetComponent<StoneCharger>();
         if (stone == null) stone = gameObject.AddComponent<StoneCharger>();
         stone.Init(transform, stoneHand, hmd.transform, stoneCtrl);
+        stone.SetVisible(false);          // the dumbbell is drawn instead of the stone sphere
+        stone.rumbleWhileLifting = true;
 
         row = GetComponent<StoneRow>();
         if (row == null) row = gameObject.AddComponent<StoneRow>();
         row.Init(transform, hmd.transform, rig.leftHandAnchor, leftController, rig.rightHandAnchor, rightController);
 
+        beat = GetComponent<StrokeBeat>();
+        if (beat == null) beat = gameObject.AddComponent<StrokeBeat>();
+        beat.Init(hmd.transform);
+        row.beatCheck = beat.IsOnBeat;
+        row.StrokeStartedOnBeat += beat.PlayChime;
+
+        pace = GetComponent<PaceBoat>();
+        if (pace == null) pace = gameObject.AddComponent<PaceBoat>();
+        pace.Init(hmd.transform);
+
+        stand = GetComponent<DumbbellStand>();
+        if (stand == null) stand = gameObject.AddComponent<DumbbellStand>();
+        stand.Build(transform);
+
         hud = GetComponent<WorkoutHud>();
         if (hud == null) hud = gameObject.AddComponent<WorkoutHud>();
-        hud.Init(stone, row, parkourCounter, hmd.transform);
+        hud.Init(stone, row, beat, pace, parkourCounter, hmd.transform);
 
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.
@@ -150,18 +189,32 @@ public class LocomotionTechnique : MonoBehaviour
 
         bool busyWithTask = selectionTaskMeasure != null &&
                             (selectionTaskMeasure.isTaskStart || selectionTaskMeasure.isCountdown);
+        if (busyWithTask && !wasBusy && pace.Running)
+        {
+            pace.ReachedStation();
+            hud.OnStation(section, pace.GapSeconds);
+        }
+        wasBusy = busyWithTask;
 
-        // Stone-hand trigger with hysteresis: press above 0.75, release below 0.4.
+        // Dumbbell-hand trigger with hysteresis: press above 0.75, release below 0.4.
         float trig = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, stoneCtrl);
         bool trigNow = triggerHeld ? trig > 0.4f : trig > 0.75f;
         bool pressed = trigNow && !triggerHeld;
         bool released = !trigNow && triggerHeld;
         triggerHeld = trigNow;
 
+        bool started = parkourCounter != null && parkourCounter.parkourStart;
+        UpdateDumbbell(started);
+
+        // How hard each pull pushes: curl power, slope. How strongly it buzzes: dumbbell weight, slope.
+        float push = (1f + powerBoost * stone.Power) / Mathf.Max(0.3f, heaviness);
+        float buzz = Mathf.Clamp01(pullBuzz * heaviness * (0.6f + 0.08f * stone.mass));
+
         bool moving = false;
         if (flying)
         {
-            row.Tick(dt, stone.Charge, stone.Fill, false);
+            rowVelocity = Vector3.zero;
+            row.Tick(dt, push, buzz, false, true);
             if (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three))
             {
                 velocity.x = 0f; // stop and drop
@@ -175,15 +228,19 @@ public class LocomotionTechnique : MonoBehaviour
         else if (busyWithTask)
         {
             if (aiming) CancelAim();
-            row.Tick(dt, stone.Charge, stone.Fill, false);
+            rowVelocity = Vector3.zero;
+            row.Tick(dt, push, buzz, false, true);
             mode = "station";
         }
         else
         {
-            if (pressed && !row.IsPulling) StartAim();
+            if (pressed && picked && !row.IsPulling) StartAim();
+
+            // You keep gliding while you aim, but can't add speed.
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming, false);
+
             if (aiming)
             {
-                row.Tick(dt, stone.Charge, stone.Fill, false);
                 Vector3 pull = CurrentPull();
                 pullTimes.Add(Time.time);
                 pullSamples.Add(pull);
@@ -208,23 +265,26 @@ public class LocomotionTechnique : MonoBehaviour
                 {
                     DrawAim(pull);
                 }
-                mode = "aiming";
             }
-            else
-            {
-                Vector3 rowVelocity = row.Tick(dt, stone.Charge, stone.Fill, true);
-                MoveOnGround(rowVelocity, dt);
-                moving = row.IsPulling;
-                mode = flying ? "falling" : (row.IsPulling ? "rowing" : "standing");
-            }
+
+            if (!flying) MoveOnGround(rowVelocity, dt);
+            moving = flying || rowVelocity.sqrMagnitude > 0.25f; // faster than 0.5 m/s
+            mode = flying ? "flying"
+                 : aiming ? "aiming"
+                 : !picked ? "picking"
+                 : row.IsBraking ? "braking"
+                 : row.IsPulling ? "rowing"
+                 : moving ? "gliding" : "standing";
         }
 
-        // Curls count only on the ground, with no button held on the stone hand.
-        stone.chargingEnabled = !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl);
+        // Curls count only on the ground, holding a dumbbell, with no button held on that hand.
+        stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl);
+        stone.draining = started && !busyWithTask;
+        UpdateHeaviness(dt);
 
         if (snapTurn && !aiming) SnapTurn();
         KeepBodyUnderHead();
-        hud.Tick(dt, mode, moving, stoneHand);
+        hud.Tick(dt, mode, moving, stoneHand, heaviness, picked);
 
         ////////////////////////////////////////////////////////////////////////////////
         // These are for the game mechanism.
@@ -237,9 +297,97 @@ public class LocomotionTechnique : MonoBehaviour
         }
     }
 
+    // ------------------------------------------------------------------ dumbbell
+
+    // Before picking: keep the rack in front of you (move it if you walk or turn away) and watch for a pick.
+    // After picking: the dumbbell follows the sagging, lagging weight point of your hand.
+    void UpdateDumbbell(bool started)
+    {
+        if (!picked)
+        {
+            Vector3 headLocal = transform.InverseTransformPoint(hmd.transform.position);
+            float yaw = (Quaternion.Inverse(transform.rotation) * hmd.transform.rotation).eulerAngles.y;
+            bool farAway = new Vector2(headLocal.x - standAnchorLocal.x, headLocal.z - standAnchorLocal.z).magnitude > 1f;
+            bool turnedAway = Mathf.Abs(Mathf.DeltaAngle(yaw, standYaw)) > 100f;
+            if (headLocal.y > 0.9f && (!stand.Shown || farAway || turnedAway))
+            {
+                stand.Show(headLocal, yaw);
+                standAnchorLocal = headLocal;
+                standYaw = yaw;
+            }
+            if (stand.Shown && stand.UpdateChoosing(stoneHand, stoneCtrl, stone)) OnPicked();
+            else if (started) { stand.Pick(1, stone); OnPicked(); } // the run started without one: take 5 kg
+        }
+        else
+        {
+            stand.UpdateHeld(stoneHand, stone);
+            if (hideStandAt > 0f && Time.time > hideStandAt) { stand.Hide(); hideStandAt = -1f; }
+        }
+    }
+
+    void OnPicked()
+    {
+        picked = true;
+        stone.mass = stand.HeldMass;
+        stone.rumbleAmplitude = stand.RumbleAmplitude;
+        hideStandAt = Time.time + 0.6f;
+        hud.OnPick(stone.mass);
+    }
+
+    // Uphill heavier, downhill lighter: the slope of the ground in the direction you're moving
+    // (or facing, when standing still), smoothed over about half a second.
+    void UpdateHeaviness(float dt)
+    {
+        float target = 1f;
+        if (grounded && !flying)
+        {
+            Vector3 dir = rowVelocity.sqrMagnitude > 0.09f ? rowVelocity : hmd.transform.forward;
+            dir.y = 0f;
+            if (dir.sqrMagnitude > 1e-4f)
+            {
+                dir.Normalize();
+                float grade = -(groundNormal.x * dir.x + groundNormal.z * dir.z) / Mathf.Max(0.3f, groundNormal.y);
+                target = Mathf.Clamp(1f + hillGain * grade, minHeaviness, maxHeaviness);
+            }
+        }
+        heaviness = Mathf.Lerp(heaviness, target, 1f - Mathf.Exp(-dt / 0.5f));
+        stone.heaviness = heaviness;
+    }
+
+    // ------------------------------------------------------------------ sections (beat and pace)
+
+    int SectionAfterBanner(string bannerName)
+    {
+        ParkourCounter pc = parkourCounter;
+        if (pc == null) return -1;
+        if (pc.startBanner != null && bannerName == pc.startBanner.name) return 1;
+        if (pc.firstBanner != null && bannerName == pc.firstBanner.name) return 2;
+        if (pc.secondBanner != null && bannerName == pc.secondBanner.name) return 3;
+        if (pc.finalBanner != null && bannerName == pc.finalBanner.name) return 4;
+        return -1;
+    }
+
+    void OnSectionChange(int s)
+    {
+        if (s < 1 || s == section) return; // a banner has several colliders, so it can fire more than once
+        section = s;
+        hud.OnSection(s);
+        if (s > 3)
+        {
+            beat.SetSection(0);
+            pace.Stop();
+            return;
+        }
+        ParkourCounter pc = parkourCounter;
+        GameObject coins = s == 1 ? pc.firstCoins : s == 2 ? pc.secondCoins : pc.finalCoins;
+        GameObject station = s == 1 ? pc.objIX1 : s == 2 ? pc.objIX2 : pc.objIX3;
+        beat.SetSection(s);
+        pace.StartSection(s, hmd.transform.position, coins, station);
+    }
+
     // ------------------------------------------------------------------ hands
 
-    // The preferred stone hand, unless only the other controller is switched on.
+    // The preferred dumbbell hand, unless only the other controller is switched on.
     OVRInput.Controller WantedStoneController()
     {
         OVRInput.Controller preferred = rightHanded ? rightController : leftController;
@@ -247,8 +395,8 @@ public class LocomotionTechnique : MonoBehaviour
         return !OVRInput.IsControllerConnected(preferred) && OVRInput.IsControllerConnected(other) ? other : preferred;
     }
 
-    // Switch the stone to the other hand only after the change has lasted half a second,
-    // so a controller that drops out for a moment doesn't make the stone jump between hands.
+    // Switch hands only after the change has lasted half a second,
+    // so a controller that drops out for a moment doesn't make the dumbbell jump between hands.
     void UpdateStoneHand()
     {
         OVRInput.Controller want = WantedStoneController();
@@ -302,9 +450,13 @@ public class LocomotionTechnique : MonoBehaviour
             {
                 transform.position += new Vector3(step.x, g.point.y - feet.y, step.z);
                 grounded = everGrounded = true;
-                if (step.sqrMagnitude > 0f) stone.Spend(row.AccountMove(step.magnitude, stone.Charge));
+                groundNormal = g.normal;
+                if (step.sqrMagnitude > 0f) row.AccountMove(step.magnitude);
             }
-            // else: too steep to row up, so stay where you are
+            else
+            {
+                row.Stop(); // too steep to row up: stop instead of pushing into it
+            }
         }
         else if (everGrounded)
         {
@@ -314,19 +466,18 @@ public class LocomotionTechnique : MonoBehaviour
             flying = true;
             flightTime = 0f;
             velocity = new Vector3(worldVelocity.x, 0f, worldVelocity.z);
-            if (step.sqrMagnitude > 0f) stone.Spend(row.AccountMove(step.magnitude, stone.Charge));
+            if (step.sqrMagnitude > 0f) row.AccountMove(step.magnitude);
         }
         else
         {
             // No ground found since the start: move freely, like the sandbox's original technique.
             transform.position += step;
-            if (step.sqrMagnitude > 0f) stone.Spend(row.AccountMove(step.magnitude, stone.Charge));
+            if (step.sqrMagnitude > 0f) row.AccountMove(step.magnitude);
         }
     }
 
-    // The first walkable-or-not surface below a point, looking from `above` metres higher down to
-    // `depth` metres below that start. A thin ray first, then a fatter sphere so seams between road
-    // tiles can't let you slip through.
+    // The first surface below a point, looking from `above` metres higher down to `depth` metres below that
+    // start. A thin ray first, then a fatter sphere so seams between road tiles can't let you slip through.
     bool FindGroundBelow(Vector3 point, float above, float depth, out RaycastHit best)
     {
         Vector3 origin = point + Vector3.up * above;
@@ -356,6 +507,7 @@ public class LocomotionTechnique : MonoBehaviour
         CancelAim();
         flying = false;
         velocity = Vector3.zero;
+        row.Stop();
         Vector3 offset = BodyFeet() - transform.position; // keep your head where the respawn point is
         transform.position = position - offset;
         if (FindGroundBelow(position, 3f, 30f, out RaycastHit g))
@@ -403,7 +555,7 @@ public class LocomotionTechnique : MonoBehaviour
         HideAim();
     }
 
-    // The launch goes from the stone hand toward the fork (the other hand, or the anchor point).
+    // The launch goes from the dumbbell hand toward the fork (the other hand, or the anchor point).
     Vector3 CurrentPull()
     {
         Vector3 fork = forkIsAnchor ? transform.TransformPoint(slingAnchorLocal) : forkHand.position;
@@ -467,6 +619,7 @@ public class LocomotionTechnique : MonoBehaviour
         grounded = false;
         velocity = v;
         flightTime = 0f;
+        row.Stop();
         stone.Buzz(0.8f, 0.15f);
     }
 
@@ -485,6 +638,7 @@ public class LocomotionTechnique : MonoBehaviour
             if (hit.normal.y > 0.5f && velocity.y <= 0f)
             {
                 transform.position += hit.point - p0; // landed on walkable ground
+                groundNormal = hit.normal;
                 Land();
                 return;
             }
@@ -507,6 +661,7 @@ public class LocomotionTechnique : MonoBehaviour
     {
         flying = false;
         grounded = everGrounded = true;
+        row.SetVelocity(new Vector3(velocity.x, 0f, velocity.z) * 0.5f); // keep some speed: land into a glide
         velocity = Vector3.zero;
         stone.Buzz(0.5f, 0.1f);
         hud.OnLand();
@@ -604,6 +759,7 @@ public class LocomotionTechnique : MonoBehaviour
             stage = other.gameObject.name;
             parkourCounter.isStageChange = true;
             if (hud != null) hud.OnBanner(stage);
+            OnSectionChange(SectionAfterBanner(stage));
         }
         else if (other.CompareTag("objectInteractionTask"))
         {
