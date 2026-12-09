@@ -99,9 +99,10 @@ public class WorkoutHud : MonoBehaviour
             return $"{Key}PICK A DUMBBELL</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
 
         if (mode == "station")
-            return $"{Key}BASKETBALL</color>\n" +
-                   $"hold {Key}GRIP</color>, swing, let go to throw\n" +
-                   $"<color=#8FD3FF>{StationText}</color>";
+            return $"{Key}BASKETBALL</color>  (each basket: +25% power)\n" +
+                   $"<color=#8FD3FF>{StationText}</color>" +
+                   (Time.time < flashUntil ? $"\n<color=#FFD54A>{flashText}</color>" : "") +
+                   $"\nPOWER <color=#FF8C1A>{new string('|', Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f))}</color>";
 
         bool showHint = Time.time - pickTime < hintSeconds || row.Strokes < 3;
         if (showHint)

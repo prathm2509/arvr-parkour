@@ -202,6 +202,9 @@ public class StoneCharger : MonoBehaviour
         stoneRenderer.material.color = Color.Lerp(new Color(0.55f, 0.55f, 0.6f), new Color(1f, 0.45f, 0.1f), f);
     }
 
+    // Bonus energy (e.g. for making a basket), up to a full bar.
+    public void AddEnergy(float joules) => energy = Mathf.Clamp(energy + joules, 0f, Capacity);
+
     public float SpendAll()
     {
         float used = energy;

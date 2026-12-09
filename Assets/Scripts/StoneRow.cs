@@ -106,8 +106,10 @@ public class StoneRow : MonoBehaviour
     //   pullBuzz:      vibration strength while pulling (heavier dumbbell / uphill = stronger)
     //   pullsAllowed:  false while aiming the slingshot (you keep gliding but can't add speed)
     //   frozen:        true while flying or at a station (no glide at all)
+    //   slopeAccel:    gravity along the slope in your direction of travel (m/s^2): + downhill speeds you up,
+    //                  - uphill slows you down. Downhill, you also keep rolling without rowing (no idle brake).
     // Returns your velocity in world space (horizontal).
-    public Vector3 Tick(float dt, float push, float pullBuzz, bool pullsAllowed, bool frozen)
+    public Vector3 Tick(float dt, float push, float pullBuzz, bool pullsAllowed, bool frozen, float slopeAccel = 0f)
     {
         if (rig == null) return Vector3.zero;
         dt = Mathf.Clamp(dt, 1e-4f, 0.05f);
@@ -153,7 +155,8 @@ public class StoneRow : MonoBehaviour
         pulling = n > 0;
         if (pulling) lastPullTime = Time.time;
         // Brake: grip held still, a curl being lifted, or no pull for a while (stop when you stop rowing).
-        braking = !pulling && (anyStillGrip || externalBrake || Time.time - lastPullTime > idleBrakeAfter);
+        bool rollingDownhill = slopeAccel > 0.3f;
+        braking = !pulling && (anyStillGrip || externalBrake || (Time.time - lastPullTime > idleBrakeAfter && !rollingDownhill));
 
         // Stroke start: stroke rate and beat check.
         if (pulling && !inStroke)
@@ -194,7 +197,12 @@ public class StoneRow : MonoBehaviour
             glideLocal += feed;
             pendingLocal -= feed;
 
-            glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : glideSeconds));
+            // The slope: once you're moving, gravity along the slope speeds you up downhill and slows you uphill.
+            float speedNow = glideLocal.magnitude;
+            if (speedNow > 0.2f && !braking && Mathf.Abs(slopeAccel) > 0.01f)
+                glideLocal = glideLocal / speedNow * Mathf.Max(0f, speedNow + slopeAccel * dt);
+
+            glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : (rollingDownhill ? glideSeconds * 2f : glideSeconds)));
             if (braking) pendingLocal = Vector3.zero;
             if (!pulling && pendingLocal.sqrMagnitude < 0.01f && glideLocal.magnitude < 0.25f)
                 glideLocal = Vector3.MoveTowards(glideLocal, Vector3.zero, 0.6f * dt); // come to a clean stop

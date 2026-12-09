@@ -11,11 +11,12 @@ using UnityEngine;
 //   3. Let go. Aim (left/right of the hoop) and power (hand speed vs the sweet spot: short/long) give the error,
 //      in metres at the rim. Under makeRadius = in (a swish when very close); a bit more = it rattles out;
 //      more = an airball, short or long. The ball then flies that shot, and you're told what to fix.
+// Every basket is rewarded (LocomotionTechnique adds 25% power; here: confetti and a chime).
 // After `shots` shots the hoop disappears and you can move on. X (or A) skips the rest.
 // LocomotionTechnique adds this component automatically and drives it.
 public class HoopStation : MonoBehaviour
 {
-    public int shots = 3;
+    public int shots = 5;
     [Tooltip("Distance (m) from you to the hoop.")]
     public float hoopDistance = 3.5f;
     [Tooltip("Rim height (m) above your floor. A real hoop is 3.05 m.")]
@@ -31,9 +32,11 @@ public class HoopStation : MonoBehaviour
     [Tooltip("How far long/short (m at the rim) per 100% too much/too little power, per metre of distance.")]
     public float depthPerPower = 0.8f;
     [Tooltip("Error (m at the rim) under which the shot goes in. Generous on purpose: a real rim allows about 0.11 m.")]
-    public float makeRadius = 0.2f;
+    public float makeRadius = 0.22f;
     [Tooltip("Error under which the shot hits the rim and rattles out (above: an airball).")]
-    public float rimOutRadius = 0.4f;
+    public float rimOutRadius = 0.42f;
+    [Tooltip("Aim assist: share of the left/right error removed. Test 5: all 9 throws went 1-7.5 degrees right of the hoop.")]
+    [Range(0f, 1f)] public float aimAssist = 0.5f;
     [Tooltip("Letting go slower than this (m/s) doesn't shoot; the ball floats back to its spot.")]
     public float minThrowSpeed = 1.2f;
 
@@ -56,12 +59,15 @@ public class HoopStation : MonoBehaviour
     GameObject hoopRoot;
     Transform rimCenter, net;
     Rigidbody ball;
-    Renderer ballRenderer;
+    Renderer ballRenderer, glowRenderer;
+    AudioSource sound;
+    AudioClip chime, clank;
+    static Texture2D ballTexture;
     Vector3 floatSpot, faceDir, rightDir, flightFrom, flightTo, lastFlightPos;
     float stateTime, shotStart, flightDur, apex, nextAt = -1f, groundY;
     bool gripHeld, made, rimOut;
     readonly List<(float t, Vector3 v)> speedSamples = new();
-    static readonly Color BallOrange = new(0.95f, 0.45f, 0.1f), Green = new(0.2f, 0.9f, 0.3f), Red = new(0.95f, 0.15f, 0.1f);
+    static readonly Color Green = new(0.2f, 1f, 0.3f, 0.45f), Red = new(1f, 0.15f, 0.1f, 0.45f), Dim = new(1f, 0.8f, 0.4f, 0.15f);
 
     public void Init(Transform rigRoot, Transform headTransform)
     {
@@ -123,11 +129,13 @@ public class HoopStation : MonoBehaviour
         {
             case State.Floating:
                 ball.transform.position = floatSpot + Vector3.up * (0.03f * Mathf.Sin(stateTime * 3f));
+                ball.transform.Rotate(Vector3.up, 50f * dt, Space.World);
                 if (pressed && hand != null && Vector3.Distance(hand.position, ball.position) < 0.3f)
                 {
                     state = State.Held;
                     stateTime = 0f;
                     speedSamples.Clear();
+                    glowRenderer.enabled = true;
                     Status = "swing toward the hoop and let go (green = right power)";
                 }
                 break;
@@ -137,11 +145,11 @@ public class HoopStation : MonoBehaviour
                 Vector3 v = rig.TransformDirection(OVRInput.GetLocalControllerVelocity(ctrl));
                 speedSamples.Add((Time.time, v));
                 while (speedSamples.Count > 0 && speedSamples[0].t < Time.time - 0.12f) speedSamples.RemoveAt(0);
-                // Shot meter: the ball's colour follows your hand speed.
+                // Shot meter: a glow around the ball follows your hand speed (green = right power, red = too hard).
                 float ratio = v.magnitude / idealSpeed;
-                ballRenderer.material.color = ratio > 1f + sweetSpot ? Red
+                glowRenderer.material.color = ratio > 1f + sweetSpot ? Red
                     : ratio >= 1f - sweetSpot ? Green
-                    : Color.Lerp(BallOrange, Green, Mathf.Clamp01(ratio / (1f - sweetSpot)) * 0.5f);
+                    : Color.Lerp(Dim, Green, Mathf.Clamp01(ratio / (1f - sweetSpot)) * 0.6f);
                 if (released) Release();
                 break;
 
@@ -168,7 +176,7 @@ public class HoopStation : MonoBehaviour
         floatSpot = new Vector3(headPos.x, headPos.y - 0.35f, headPos.z) + faceDir * 0.4f + rightDir * (0.15f * side);
         ball.isKinematic = true;
         ball.transform.position = floatSpot;
-        ballRenderer.material.color = BallOrange;
+        glowRenderer.enabled = false;
         state = State.Floating;
         stateTime = 0f;
         shotStart = Time.time;
@@ -181,7 +189,7 @@ public class HoopStation : MonoBehaviour
         // The fastest hand velocity in the last ~0.1 s (the moment of the flick), not the slowing-down release frame.
         Vector3 best = Vector3.zero;
         foreach (var s in speedSamples) if (s.v.sqrMagnitude > best.sqrMagnitude) best = s.v;
-        ballRenderer.material.color = BallOrange;
+        glowRenderer.enabled = false;
         if (best.magnitude < minThrowSpeed)
         {
             state = State.Floating; // too gentle: put it back
@@ -198,7 +206,7 @@ public class HoopStation : MonoBehaviour
         float aimDeg = flatV.sqrMagnitude > 1e-4f ? Vector3.SignedAngle(toRim, flatV, Vector3.up) : 0f; // + = right
         aimDeg = Mathf.Clamp(aimDeg, -60f, 60f);
         float power = best.magnitude / idealSpeed;
-        float lateral = Mathf.Clamp(Mathf.Tan(aimDeg * Mathf.Deg2Rad) * dist, -3f, 3f);
+        float lateral = Mathf.Clamp(Mathf.Tan(aimDeg * Mathf.Deg2Rad) * dist * (1f - aimAssist), -3f, 3f);
         float depth = Mathf.Clamp((power - 1f) * dist * depthPerPower, -3f, 3f);
         float error = Mathf.Sqrt(lateral * lateral + depth * depth);
         LastReleaseSpeed = best.magnitude; LastAimDegrees = aimDeg; LastLateral = lateral; LastDepth = depth;
@@ -249,6 +257,8 @@ public class HoopStation : MonoBehaviour
         Vector3 vel = (p - lastFlightPos) / Mathf.Max(dt, 1e-4f);
         lastFlightPos = p;
         ball.transform.position = p;
+        Vector3 spinAxis = Vector3.Cross(Vector3.up, flightTo - flightFrom);
+        if (spinAxis.sqrMagnitude > 1e-4f) ball.transform.Rotate(spinAxis.normalized, -540f * dt, Space.World); // backspin
 
         if (t < 1f) return;
 
@@ -260,6 +270,8 @@ public class HoopStation : MonoBehaviour
             ball.linearVelocity = Vector3.down * 3f;
             if (net != null) net.localScale = new Vector3(1f, 1.25f, 1f); // the net stretches as the ball drops
             Buzz(0.8f, 0.25f);
+            Confetti(rimCenter.position);
+            if (sound != null) sound.PlayOneShot(chime, 0.8f);
             Invoke(nameof(ResetNet), 0.3f);
         }
         else if (rimOut)
@@ -267,6 +279,7 @@ public class HoopStation : MonoBehaviour
             Vector3 outward = p - rimCenter.position; outward.y = 0f;
             ball.linearVelocity = outward.normalized * 2f + Vector3.up * 2.2f; // pops off the rim
             Buzz(0.4f, 0.08f);
+            if (sound != null) sound.PlayOneShot(clank, 0.7f);
         }
         else
         {
@@ -287,6 +300,45 @@ public class HoopStation : MonoBehaviour
 
     void StopBuzz() => OVRInput.SetControllerVibration(0f, 0f, ctrl);
 
+    // A burst of coloured confetti at the rim.
+    static void Confetti(Vector3 at)
+    {
+        var ps = new GameObject("Confetti").AddComponent<ParticleSystem>();
+        ps.transform.position = at;
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear); // configure before it plays
+        var main = ps.main;
+        main.duration = 0.3f;
+        main.loop = false;
+        main.playOnAwake = false;
+        main.startLifetime = 1.4f;
+        main.startSpeed = new ParticleSystem.MinMaxCurve(2f, 4.5f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.03f, 0.07f);
+        main.gravityModifier = 0.5f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.startColor = new ParticleSystem.MinMaxGradient(new Color(1f, 0.85f, 0.1f), new Color(0.2f, 0.8f, 1f));
+        var emission = ps.emission;
+        emission.rateOverTime = 0f;
+        emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 80) });
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Sphere;
+        shape.radius = 0.25f;
+        ps.GetComponent<ParticleSystemRenderer>().material = new Material(Shader.Find("Sprites/Default"));
+        ps.Play();
+        Destroy(ps.gameObject, 3f);
+    }
+
+    // Short sounds made in code: a rising two-note chime for a basket, a metallic clank for the rim.
+    static AudioClip MakeSound(string name, float seconds, System.Func<float, float> wave)
+    {
+        const int rate = 44100;
+        int n = Mathf.CeilToInt(rate * seconds);
+        var data = new float[n];
+        for (int i = 0; i < n; i++) data[i] = wave(i / (float)rate);
+        var clip = AudioClip.Create(name, n, 1, rate, false);
+        clip.SetData(data, 0);
+        return clip;
+    }
+
     // ------------------------------------------------------------------ building
 
     void BuildHoop(Vector3 basePoint)
@@ -299,6 +351,13 @@ public class HoopStation : MonoBehaviour
         rimCenter = new GameObject("RimCentre").transform;
         rimCenter.SetParent(r, false);
         rimCenter.localPosition = new Vector3(0f, rimHeight, 0f);
+        sound = rimCenter.gameObject.AddComponent<AudioSource>();
+        sound.playOnAwake = false;
+        sound.spatialBlend = 0.6f; // mostly from the hoop's direction
+        chime ??= MakeSound("BasketChime", 0.5f, t =>
+            (Mathf.Sin(2f * Mathf.PI * (t < 0.12f ? 784f : 1175f) * t)) * Mathf.Exp(-6f * (t < 0.12f ? t : t - 0.12f)) * 0.6f);
+        clank ??= MakeSound("RimClank", 0.25f, t =>
+            (Mathf.Sin(2f * Mathf.PI * 523f * t) + 0.6f * Mathf.Sin(2f * Mathf.PI * 1390f * t)) * Mathf.Exp(-18f * t) * 0.5f);
 
         const int n = 24; // the rim: a ring of small spheres the ball can bounce off
         for (int i = 0; i < n; i++)
@@ -341,7 +400,19 @@ public class HoopStation : MonoBehaviour
         go.name = "Basketball";
         go.transform.localScale = Vector3.one * (ballRadius * 2f);
         ballRenderer = go.GetComponent<Renderer>();
-        ballRenderer.material.color = BallOrange;
+        ballRenderer.material.mainTexture = BallTexture();
+        ballRenderer.material.color = Color.white;
+        ballRenderer.material.SetFloat("_Glossiness", 0.25f);
+
+        // The shot meter: a see-through shell around the ball, shown while you hold it.
+        var glow = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Destroy(glow.GetComponent<Collider>());
+        glow.name = "ShotMeter";
+        glow.transform.SetParent(go.transform, false);
+        glow.transform.localScale = Vector3.one * 1.35f;
+        glowRenderer = glow.GetComponent<Renderer>();
+        glowRenderer.material = new Material(Shader.Find("Sprites/Default")) { color = Dim };
+        glowRenderer.enabled = false;
         var col = go.GetComponent<SphereCollider>();
         col.material = new PhysicsMaterial("Ball") { bounciness = 0.6f, bounceCombine = PhysicsMaterialCombine.Maximum, dynamicFriction = 0.4f };
         ball = go.AddComponent<Rigidbody>();
@@ -350,6 +421,34 @@ public class HoopStation : MonoBehaviour
         ball.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
         ball.interpolation = RigidbodyInterpolation.Interpolate;
         ball.isKinematic = true;
+    }
+
+    // An orange, slightly pebbled ball with black seams: two great circles at right angles and two curved seams,
+    // drawn on the sphere's latitude-longitude texture.
+    static Texture2D BallTexture()
+    {
+        if (ballTexture != null) return ballTexture;
+        const int w = 512, h = 256;
+        ballTexture = new Texture2D(w, h, TextureFormat.RGB24, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+        var px = new Color[w * h];
+        var rng = new System.Random(7);
+        Color orange = new(0.86f, 0.38f, 0.09f), seam = new(0.07f, 0.05f, 0.04f);
+        for (int y = 0; y < h; y++)
+        {
+            float lat = (y + 0.5f) / h * Mathf.PI - Mathf.PI / 2f;
+            for (int x = 0; x < w; x++)
+            {
+                float lon = (x + 0.5f) / w * 2f * Mathf.PI;
+                Vector3 p = new(Mathf.Cos(lat) * Mathf.Cos(lon), Mathf.Sin(lat), Mathf.Cos(lat) * Mathf.Sin(lon));
+                const float sw = 0.028f; // seam half-width
+                bool isSeam = Mathf.Abs(p.y) < sw || Mathf.Abs(p.z) < sw || Mathf.Abs(Mathf.Abs(p.x) - 0.62f) < sw;
+                float grain = (float)rng.NextDouble() * 0.06f - 0.03f;
+                px[y * w + x] = isSeam ? seam : new Color(orange.r + grain, orange.g + grain * 0.6f, orange.b + grain * 0.3f);
+            }
+        }
+        ballTexture.SetPixels(px);
+        ballTexture.Apply(true);
+        return ballTexture;
     }
 
     static void Part(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Color c, bool keepCollider = false)

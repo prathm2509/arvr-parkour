@@ -47,6 +47,19 @@ public class LocomotionTechnique : MonoBehaviour
     [Tooltip("Seconds to ease your height onto the ground, so bumps in the road don't jolt you.")]
     public float heightSmoothSeconds = 0.06f;
 
+    [Header("Natural motion")]
+    [Tooltip("How much of gravity along the slope acts on your glide (1 = a frictionless sled). Downhill speeds you up, uphill slows you.")]
+    public float slopeGravity = 0.5f;
+    [Tooltip("Share of your flight's forward speed you keep when you land (you roll out of a jump).")]
+    public float landingCarry = 0.75f;
+    [Tooltip("Landing impact: how far (m) your view dips per m/s of falling speed, like bending your knees. 0 = off.")]
+    public float landingDip = 0.012f;
+    public float maxLandingDip = 0.15f;
+    [Tooltip("Wind noise that grows with your speed. 0 = off.")]
+    [Range(0f, 1f)] public float windVolume = 0.45f;
+    [Tooltip("Power added for each basket made at a station, as a share of a full bar.")]
+    public float basketPowerBonus = 0.25f;
+
     [Header("Hills")]
     [Tooltip("Extra heaviness per unit of slope (rise over run): a 0.2 slope (11 degrees) with 2.5 makes it 1.5x heavier.")]
     public float hillGain = 2.5f;
@@ -87,6 +100,7 @@ public class LocomotionTechnique : MonoBehaviour
     [SerializeField] bool flying;
     [SerializeField] bool grounded;
     [SerializeField] float heaviness = 1f;
+    [SerializeField] float grade;      // slope in your direction of travel: + uphill, - downhill
     [SerializeField] int section;
     [SerializeField] Vector3 velocity;
     [SerializeField] float flightTime;
@@ -105,6 +119,9 @@ public class LocomotionTechnique : MonoBehaviour
     DumbbellStand stand;
     WorkoutHud hud;
     HoopStation hoop;
+    CoinLayout layout;
+    bool padLocked;             // aiming from a jump pad: the launch follows the pad's arc
+    Vector3 padPos, padAim;
     int hoopDoneSection = -1;
     CapsuleCollider body;
     Transform stoneHand, forkHand;
@@ -115,6 +132,9 @@ public class LocomotionTechnique : MonoBehaviour
     Vector3 slingAnchorLocal;   // ...stored in rig space
     Vector3 startPosition, standAnchorLocal, groundNormal = Vector3.up, rowVelocity;
     LineRenderer arcLine, bandLine;
+    AudioSource windSource, impactSource;
+    AudioClip thud;
+    float landTime = -10f;
     Transform landingMarker;
     readonly List<float> pullTimes = new();
     readonly List<Vector3> pullSamples = new();
@@ -175,12 +195,17 @@ public class LocomotionTechnique : MonoBehaviour
         hoop.ShotScored += (shot, made, error, seconds) =>
         {
             hud.OnShot(shot, made, error, seconds);
+            if (made)
+            {
+                stone.AddEnergy(stone.Capacity * basketPowerBonus);
+                hud.Flash($"+{basketPowerBonus * 100f:0}% POWER", 2f);
+            }
             hud.Log("shot_release", hoop.LastReleaseSpeed, hoop.LastAimDegrees); // hand speed (m/s), aim (deg, + = right)
             hud.Log("shot_offset", hoop.LastLateral, hoop.LastDepth);            // at the rim (m): + = right, + = long
         };
 
         // Jump arcs: lift some coin groups onto full-power slingshot paths and mark the launch pads.
-        CoinLayout layout = GetComponent<CoinLayout>();
+        layout = GetComponent<CoinLayout>();
         if (layout == null) layout = gameObject.AddComponent<CoinLayout>();
         layout.Apply(parkourCounter);
 
@@ -196,6 +221,7 @@ public class LocomotionTechnique : MonoBehaviour
             grounded = everGrounded = true;
         }
 
+        MakeSounds();
         arcLine = MakeLine("AimArc", 0.025f, new Color(1f, 0.85f, 0.3f));
         bandLine = MakeLine("SlingBand", 0.008f, new Color(0.95f, 0.95f, 0.95f));
         landingMarker = GameObject.CreatePrimitive(PrimitiveType.Cylinder).transform;
@@ -267,10 +293,17 @@ public class LocomotionTechnique : MonoBehaviour
             }
 
             // You keep gliding while you aim, but can't add speed.
-            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming, false);
+            float slopeAccel = grounded ? -grade * 9.81f * slopeGravity : 0f;
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming, false, slopeAccel);
 
             if (aiming)
             {
+                if (padLocked)
+                {
+                    // Slide onto the pad's centre while you aim.
+                    Vector3 toPad = padPos - BodyFeet(); toPad.y = 0f;
+                    transform.position += toPad * (1f - Mathf.Exp(-dt / 0.1f));
+                }
                 Vector3 pull = CurrentPull();
                 pullTimes.Add(Time.time);
                 pullSamples.Add(pull);
@@ -315,6 +348,7 @@ public class LocomotionTechnique : MonoBehaviour
 
         if (snapTurn && !aiming) SnapTurn();
         KeepBodyUnderHead();
+        UpdateWind(dt);
         hud.Tick(dt, mode, moving, stoneHand, heaviness, picked);
 
         ////////////////////////////////////////////////////////////////////////////////
@@ -395,6 +429,7 @@ public class LocomotionTechnique : MonoBehaviour
     void UpdateHeaviness(float dt)
     {
         float target = 1f;
+        grade = 0f;
         if (grounded && !flying)
         {
             Vector3 dir = rowVelocity.sqrMagnitude > 0.09f ? rowVelocity : hmd.transform.forward;
@@ -402,7 +437,7 @@ public class LocomotionTechnique : MonoBehaviour
             if (dir.sqrMagnitude > 1e-4f)
             {
                 dir.Normalize();
-                float grade = -(groundNormal.x * dir.x + groundNormal.z * dir.z) / Mathf.Max(0.3f, groundNormal.y);
+                grade = -(groundNormal.x * dir.x + groundNormal.z * dir.z) / Mathf.Max(0.3f, groundNormal.y);
                 target = Mathf.Clamp(1f + hillGain * grade, minHeaviness, maxHeaviness);
             }
         }
@@ -507,7 +542,8 @@ public class LocomotionTechnique : MonoBehaviour
             {
                 // Ease onto the ground height: small bumps are smoothed, big steps still follow quickly.
                 float dy = g.point.y - feet.y;
-                float ease = Mathf.Abs(dy) > 0.4f ? 1f : 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, heightSmoothSeconds));
+                float tau = Time.time - landTime < 0.6f ? 0.14f : heightSmoothSeconds; // the landing dip springs back
+                float ease = Mathf.Abs(dy) > 0.4f ? 1f : 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, tau));
                 transform.position += new Vector3(step.x, dy * ease, step.z);
                 grounded = everGrounded = true;
                 groundNormal = g.normal;
@@ -609,6 +645,15 @@ public class LocomotionTechnique : MonoBehaviour
         pullSamples.Clear();
         forkIsAnchor = !IsTracked(forkCtrl);
         slingAnchorLocal = transform.InverseTransformPoint(stoneHand.position);
+        // On (or near) a jump pad, the launch locks to the pad's arc: you slide onto the pad's centre and fly
+        // along its arrows at 45 degrees, through its coins. Test 5: free launches went off at about 30 degrees
+        // and flew under the high coins.
+        padLocked = layout != null && layout.TryGetPad(BodyFeet(), 2.5f, out padPos, out padAim);
+        if (padLocked)
+        {
+            row.Stop();
+            hud.Flash(stone.Fill >= 0.99f ? "JUMP PAD: arc locked, full power!" : $"JUMP PAD: arc locked, power {stone.Fill * 100f:0}% (full reaches all coins)", 2.5f);
+        }
     }
 
     void CancelAim()
@@ -647,6 +692,11 @@ public class LocomotionTechnique : MonoBehaviour
 
         float length = pull.magnitude;
         float angle = Mathf.Clamp(Mathf.Atan2(pull.y, flat.magnitude) * Mathf.Rad2Deg, minAngle, maxAngle);
+        if (padLocked && Vector3.Angle(flat, padAim) < 60f)
+        {
+            flat = padAim * flat.magnitude; // the pad aims: along its arrows, at 45 degrees
+            angle = 45f;
+        }
 
         float c = stone.Charge;
         if (c < minLaunchCharge || length < pullClick) return false; // no power or too short a pull: no launch
@@ -715,10 +765,72 @@ public class LocomotionTechnique : MonoBehaviour
     {
         flying = false;
         grounded = everGrounded = true;
-        row.SetVelocity(new Vector3(velocity.x, 0f, velocity.z) * 0.5f); // keep some speed: land into a glide
+        float impact = Mathf.Max(0f, -velocity.y); // falling speed at touchdown (m/s)
+        row.SetVelocity(new Vector3(velocity.x, 0f, velocity.z) * landingCarry); // roll out of the jump
         velocity = Vector3.zero;
-        stone.Buzz(0.5f, 0.1f);
+
+        // Landing impact, stronger for harder landings: the view dips like bending your knees and springs back,
+        // a thump in both controllers, and a thud.
+        float dip = Mathf.Min(maxLandingDip, landingDip * impact);
+        if (dip > 0.005f) transform.position += Vector3.down * dip;
+        landTime = Time.time;
+        float strength = Mathf.Clamp01(impact / 10f);
+        StartCoroutine(Thump(0.3f + 0.7f * strength, 0.08f + 0.12f * strength));
+        if (impactSource != null && thud != null) impactSource.PlayOneShot(thud, 0.3f + 0.7f * strength);
         hud.OnLand();
+    }
+
+    System.Collections.IEnumerator Thump(float amplitude, float seconds)
+    {
+        OVRInput.SetControllerVibration(0.4f, amplitude, OVRInput.Controller.Touch); // both controllers, low and heavy
+        yield return new WaitForSeconds(seconds);
+        OVRInput.SetControllerVibration(0f, 0f, OVRInput.Controller.Touch);
+    }
+
+    // Wind that grows with your speed (rowing, rolling downhill or flying).
+    void UpdateWind(float dt)
+    {
+        if (windSource == null) return;
+        float speed = flying ? velocity.magnitude : rowVelocity.magnitude;
+        float target = windVolume * Mathf.Clamp01((speed - 1.5f) / 9f);
+        windSource.volume = Mathf.Lerp(windSource.volume, target, 1f - Mathf.Exp(-dt / 0.2f));
+        windSource.pitch = 0.7f + Mathf.Min(speed, 15f) * 0.04f;
+    }
+
+    // Sounds made in code: soft wind noise (looped) and a low thud.
+    void MakeSounds()
+    {
+        const int rate = 22050;
+        var rng = new System.Random(3);
+        var noise = new float[rate * 2];
+        float lp = 0f, lp2 = 0f;
+        for (int i = 0; i < noise.Length; i++)
+        {
+            lp += ((float)rng.NextDouble() * 2f - 1f - lp) * 0.08f; // low-passed noise: a soft rush
+            lp2 += (lp - lp2) * 0.3f;
+            noise[i] = lp2 * 3f;
+        }
+        var windClip = AudioClip.Create("Wind", noise.Length, 1, rate, false);
+        windClip.SetData(noise, 0);
+        windSource = hmd.AddComponent<AudioSource>();
+        windSource.clip = windClip;
+        windSource.loop = true;
+        windSource.volume = 0f;
+        windSource.spatialBlend = 0f;
+        windSource.Play();
+
+        var t = new float[rate / 3];
+        for (int i = 0; i < t.Length; i++)
+        {
+            float s = i / (float)rate;
+            t[i] = (Mathf.Sin(2f * Mathf.PI * (75f - 30f * s) * s) * 0.9f + ((float)rng.NextDouble() - 0.5f) * 0.3f * Mathf.Exp(-40f * s))
+                   * Mathf.Exp(-9f * s);
+        }
+        thud = AudioClip.Create("Thud", t.Length, 1, rate, false);
+        thud.SetData(t, 0);
+        impactSource = hmd.AddComponent<AudioSource>();
+        impactSource.playOnAwake = false;
+        impactSource.spatialBlend = 0f;
     }
 
     // Raycast along one flight step, ignoring our own colliders, triggers, coins, banners and station zones.

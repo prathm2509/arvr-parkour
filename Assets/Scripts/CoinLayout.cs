@@ -47,6 +47,22 @@ public class CoinLayout : MonoBehaviour
         new Arc(new Vector3(53.4f, -0.2f, -3.9f), new Vector3(25.4f, 0f, -3.9f)),
     };
 
+    readonly List<(Vector3 pad, Vector3 aim)> pads = new();
+
+    // The nearest launch pad within `radius` of your feet, if any (LocomotionTechnique locks the launch to its arc).
+    public bool TryGetPad(Vector3 feet, float radius, out Vector3 pad, out Vector3 aim)
+    {
+        pad = aim = Vector3.zero;
+        float best = radius;
+        bool found = false;
+        foreach (var p in pads)
+        {
+            float d = new Vector2(p.pad.x - feet.x, p.pad.z - feet.z).magnitude;
+            if (d < best && Mathf.Abs(p.pad.y - feet.y) < 1.5f) { best = d; pad = p.pad; aim = p.aim; found = true; }
+        }
+        return found;
+    }
+
     public void Apply(ParkourCounter pc)
     {
         if (!jumpArcs || pc == null) return;
@@ -72,6 +88,7 @@ public class CoinLayout : MonoBehaviour
                 moved++;
             }
             MakePad(arc);
+            pads.Add((arc.pad, arc.aim));
         }
         Debug.Log($"CoinLayout: moved {moved} coins onto {Arcs.Length} jump arcs");
     }
@@ -118,7 +135,7 @@ public class CoinLayout : MonoBehaviour
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         label.font = font;
         label.GetComponent<MeshRenderer>().material = font.material;
-        label.text = "JUMP PAD\ncurl a full set, then sling\nalong the arrows";
+        label.text = "JUMP PAD\ncurl a full set, then sling:\nthe pad aims for you";
         label.fontSize = 64;
         label.characterSize = 0.025f;
         label.anchor = TextAnchor.MiddleCenter;
