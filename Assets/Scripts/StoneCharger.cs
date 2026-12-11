@@ -8,9 +8,16 @@ using UnityEngine;
 // A full set (12 curls) fills the power bar; power wears off over time, so you mix sets of curls with rowing.
 // The felt weight is drawn as sag (it hangs below your hand) and lag (it trails behind your hand), plus a rumble
 // while you lift: the cues from the 30 Nov cue study. "heaviness" scales them (uphill heavier, downhill lighter).
+// Fatigue-adaptive felt weight (11 Dec): each curl's mean lifting speed is measured, as in velocity-based training.
+// Within a set, how much slower a curl is than the fastest of the set's first two curls is the "velocity loss", a
+// standard fatigue measure. The felt weight (sag, lag, rumble) then reacts: lighter as you tire (EaseWhenTired),
+// heavier as you tire (HeavierWhenTired), or not at all (Off). Published pseudo-haptic studies use fixed gains per
+// condition; adapting the felt weight to live fatigue is the new part.
 // LocomotionTechnique adds this component automatically; the gym test scripts add it themselves.
 public class StoneCharger : MonoBehaviour
 {
+    public enum FatigueMode { Off, EaseWhenTired, HeavierWhenTired }
+
     [Header("Dumbbell and energy")]
     [Tooltip("Mass (kg) of the dumbbell in your hand; set when you pick one up.")]
     public float mass = 5f;
@@ -40,7 +47,22 @@ public class StoneCharger : MonoBehaviour
     public float[] lagByCurls = { 0.05f, 0.065f, 0.09f, 0.11f };
     public float maxGap = 0.25f;
 
+    [Header("Fatigue-adaptive felt weight")]
+    public FatigueMode fatigueMode = FatigueMode.EaseWhenTired;
+    [Tooltip("Felt-weight change per unit of velocity loss: 1.2 means curls 25% slower make it 30% lighter (or heavier).")]
+    public float fatigueGain = 1.2f;
+    public float minFelt = 0.5f;
+    public float maxFelt = 1.5f;
+    [Tooltip("A pause longer than this (s) between curls starts a new set (and the felt weight returns to normal).")]
+    public float setGap = 6f;
+
     [Header("Debug (read only)")]
+    [SerializeField] int setNumber;
+    [SerializeField] int setReps;
+    [SerializeField] float repVelocity;     // mean lifting speed of the last curl (m/s)
+    [SerializeField] float refVelocity;     // fastest of the set's first two curls
+    [SerializeField] float velocityLoss;    // 0 = as fast as the set's start, 0.3 = 30% slower
+    [SerializeField] float feltFactor = 1f; // multiplies sag, lag and rumble
     [SerializeField] float energy;
     [SerializeField] int curlsCounted;
     [SerializeField] int curlsRejected;
@@ -56,6 +78,13 @@ public class StoneCharger : MonoBehaviour
     public int CurlsCounted => curlsCounted;
     public bool IsLifting { get; private set; }                                 // a curl is going up right now
     public event Action<float> CurlCounted;                                      // joules this curl added
+    public int SetNumber => setNumber;
+    public int SetReps => setReps;
+    public float RepVelocity => repVelocity;
+    public float VelocityLoss => velocityLoss;
+    public float FeltWeight => feltFactor;
+    public bool CurlingRecently => Time.time - lastRepTime < setGap;
+    public event Action<float, float, float> RepMeasured;                        // lifting speed (m/s), velocity loss, felt-weight target
 
     readonly CurlCounter counter = new();
     Transform rig, hand, head;
@@ -64,6 +93,7 @@ public class StoneCharger : MonoBehaviour
     Renderer stoneRenderer;
     Vector3 stoneLocal, stoneVel, prevHandLocal;
     float shownFill = -1f;
+    float feltTarget = 1f, upTime, upDist, lastRepTime = -100f;
     bool ready, rumbling, buzzing;
     Coroutine buzzRoutine;
 
@@ -115,12 +145,18 @@ public class StoneCharger : MonoBehaviour
         if (!chargingEnabled)
         {
             counter.Reset(); // start fresh when counting resumes, so a half-finished movement can't count
+            upTime = upDist = 0f;
         }
         else
         {
+            // Lifting speed for the fatigue measure: only the upward part of the movement counts.
+            if (riseSpeed > 0.05f) { upTime += dt; upDist += riseSpeed * dt; }
+
             // Hand relative to the head in the real room (rig space), so moving the rig never looks like a curl.
             Vector3 rel = handLocal - rig.InverseTransformPoint(head.position);
             int result = counter.Step(rel);
+            if (result > 0) MeasureRep();
+            if (result != 0) upTime = upDist = 0f;
             if (result > 0)
             {
                 if (Vector3.Distance(hand.position, head.position) < headSafetyRadius)
@@ -149,6 +185,10 @@ public class StoneCharger : MonoBehaviour
 
         if (draining && energy > 0f) energy = Mathf.Max(0f, energy - Capacity / Mathf.Max(1f, drainSeconds) * dt);
 
+        // Felt weight: back to normal after a rest; eased so the dumbbell never jumps.
+        if (!CurlingRecently) feltTarget = 1f;
+        feltFactor = Mathf.Lerp(feltFactor, feltTarget, 1f - Mathf.Exp(-dt / 0.6f));
+
         IsLifting = chargingEnabled && riseSpeed > 0.15f;
 
         // The gym's lifting rumble: on while the hand rises, scaled by the weight and the slope.
@@ -156,7 +196,7 @@ public class StoneCharger : MonoBehaviour
         if (rumbleNow != rumbling)
         {
             rumbling = rumbleNow;
-            float amp = Mathf.Clamp01(rumbleAmplitude * heaviness);
+            float amp = Mathf.Clamp01(rumbleAmplitude * heaviness * feltFactor);
             OVRInput.SetControllerVibration(rumbleNow ? 0.6f : 0f, rumbleNow ? amp : 0f, ctrl);
         }
 
@@ -168,7 +208,7 @@ public class StoneCharger : MonoBehaviour
     // (no bounce): acceleration = w^2 (target - position) - 2 w velocity, with w = 2 / lag.
     void UpdateStone(float dt)
     {
-        float h = Mathf.Clamp(heaviness, 0.3f, 3f);
+        float h = Mathf.Clamp(heaviness * feltFactor, 0.3f, 3f);
         float level = Mathf.Clamp01(Fill) * (sagByCurls.Length - 1);
         Vector3 target = rig.InverseTransformPoint(hand.position) + Vector3.down * (Sample(sagByCurls, level) * h);
         float lag = Sample(lagByCurls, Mathf.Clamp01(Fill) * (lagByCurls.Length - 1)) * h;
@@ -182,6 +222,32 @@ public class StoneCharger : MonoBehaviour
         if (gap.magnitude > limit) stoneLocal = target + gap.normalized * limit;
 
         stoneVis.position = rig.TransformPoint(stoneLocal);
+    }
+
+    // One counted curl: its mean lifting speed, the set's velocity loss, and the new felt-weight target.
+    void MeasureRep()
+    {
+        float v = upTime > 0.05f ? upDist / upTime : 0f;
+        if (v <= 0.05f) return;
+        if (Time.time - lastRepTime > setGap) { setNumber++; setReps = 0; refVelocity = 0f; }
+        lastRepTime = Time.time;
+        setReps++;
+        repVelocity = v;
+        if (setReps <= 2) { refVelocity = Mathf.Max(refVelocity, v); velocityLoss = 0f; }
+        else velocityLoss = Mathf.Clamp01(1f - v / Mathf.Max(0.01f, refVelocity));
+        feltTarget = fatigueMode switch
+        {
+            FatigueMode.EaseWhenTired => Mathf.Clamp(1f - fatigueGain * velocityLoss, minFelt, 1f),
+            FatigueMode.HeavierWhenTired => Mathf.Clamp(1f + fatigueGain * velocityLoss, 1f, maxFelt),
+            _ => 1f,
+        };
+        RepMeasured?.Invoke(v, velocityLoss, feltTarget);
+    }
+
+    public void SetFatigueMode(FatigueMode mode)
+    {
+        fatigueMode = mode;
+        feltTarget = 1f;
     }
 
     static float Sample(float[] values, float x)

@@ -138,6 +138,9 @@ public class LocomotionTechnique : MonoBehaviour
     CoinLayout layout;
     River river;
     ComfortVignette vignette;
+    GhostRace ghost;
+    RowingMonitor monitor;
+    bool modeArmed = true;
     bool inRiver;
     AudioClip splash;
     bool padLocked;             // aiming from a jump pad: the launch follows the pad's arc
@@ -212,6 +215,19 @@ public class LocomotionTechnique : MonoBehaviour
         hud = GetComponent<WorkoutHud>();
         if (hud == null) hud = gameObject.AddComponent<WorkoutHud>();
         hud.Init(stone, row, beat, pace, parkourCounter, hmd.transform);
+
+        // Race your own ghost: every run is recorded, the fastest finished one replays beside you.
+        ghost = GetComponent<GhostRace>();
+        if (ghost == null) ghost = gameObject.AddComponent<GhostRace>();
+        ghost.Init(parkourCounter, hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor);
+
+        // A rowing-machine style monitor: split per 500 m, strokes per minute, watts, kcal, ghost gap.
+        monitor = GetComponent<RowingMonitor>();
+        if (monitor == null) monitor = gameObject.AddComponent<RowingMonitor>();
+        monitor.Init(transform, hmd.transform, row, stone, ghost, hud);
+        hud.monitor = monitor;
+        hud.ghost = ghost;
+        hud.Log("fatigue_mode", (int)stone.fatigueMode);
 
         hoop = GetComponent<HoopStation>();
         if (hoop == null) hoop = gameObject.AddComponent<HoopStation>();
@@ -389,6 +405,9 @@ public class LocomotionTechnique : MonoBehaviour
         if (snapTurn && !aiming) SnapTurn();
         UpdateRiver();
         vignette.Tick(dt, flying ? velocity.magnitude : rowVelocity.magnitude);
+        ghost.Tick();
+        monitor.Tick(dt, flying ? 0f : rowVelocity.magnitude, busyWithTask, picked, started);
+        UpdateFatigueModeSwitch();
         KeepBodyUnderHead();
         UpdateWind(dt);
         UpdateShake();
@@ -855,6 +874,32 @@ public class LocomotionTechnique : MonoBehaviour
             hud.Flash("RIVER: water drag, row hard!", 2.5f);
             if (impactSource != null && splash != null) impactSource.PlayOneShot(splash, Mathf.Clamp01(0.3f + speed / 8f));
         }
+    }
+
+    // Flick a thumbstick down to cycle the dumbbell's fatigue mode (for comparing conditions). Logged.
+    void UpdateFatigueModeSwitch()
+    {
+        float y = 0f;
+        foreach (OVRInput.Controller c in new[] { leftController, rightController })
+        {
+            if (!OVRInput.IsControllerConnected(c)) continue;
+            float v = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, c).y;
+            if (Mathf.Abs(v) > Mathf.Abs(y)) y = v;
+        }
+        if (modeArmed && y < -0.8f)
+        {
+            modeArmed = false;
+            var next = (StoneCharger.FatigueMode)(((int)stone.fatigueMode + 1) % 3);
+            stone.SetFatigueMode(next);
+            hud.Flash(next switch
+            {
+                StoneCharger.FatigueMode.EaseWhenTired => "dumbbell: gets LIGHTER as you tire",
+                StoneCharger.FatigueMode.HeavierWhenTired => "dumbbell: gets HEAVIER as you tire",
+                _ => "dumbbell: fatigue reaction OFF",
+            }, 2.5f);
+            hud.Log("fatigue_mode", (int)next);
+        }
+        else if (Mathf.Abs(y) < 0.3f) modeArmed = true;
     }
 
     bool Shaking => landingShake && Time.time - shakeStart < shakeSeconds;

@@ -42,6 +42,8 @@ public class WorkoutHud : MonoBehaviour
     string flashText = "";
     float flashUntil = -1f;
     public string StationText = "";   // set by LocomotionTechnique while a station task runs
+    public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
+    public GhostRace ghost;
     int shotsMade, shotsTaken;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture; // dots as decimal points on any phone locale
@@ -58,6 +60,7 @@ public class WorkoutHud : MonoBehaviour
         startTime = Time.time;
 
         stone.CurlCounted += joules => Log("curl", joules);
+        stone.RepMeasured += (speed, loss, felt) => Log("rep", speed, loss); // lifting speed (m/s), velocity loss
         row.StrokeFinished += (travel, onBeat) => Log("row", travel, onBeat ? 1f : 0f);
 
         if (showLabel) MakeLabel();
@@ -115,15 +118,16 @@ public class WorkoutHud : MonoBehaviour
         string bar = new string('|', filled) + new string('.', 12 - filled);
         string line1 = $"{stone.mass:0} kg  POWER <color=#FF8C1A>{bar}</color> {stone.Curls}/{stone.repsPerSet}";
 
-        string line2 = mode == "station"
-            ? "<color=#8FD3FF>station: rowing paused</color>"
-            : $"{row.Speed.ToString("0.0", Inv)} m/s   strokes {row.StrokesPerMinute:0}/min" +
-              (beat != null && beat.Running ? $" (beat {beat.Spm:0})" : "");
-
+        // Speed and stroke rate are on the rowing monitor now; the hand label keeps the dumbbell's story.
         string hill = heaviness > 1.2f ? "   <color=#FF6B6B>UPHILL: heavy</color>"
                     : heaviness < 0.85f ? "   <color=#7CFC9A>downhill: light</color>" : "";
-        string line3 = (beat != null && beat.Running ? $"on beat {row.OnBeatStrokes} of {row.Strokes}"
+        string line2 = (beat != null && beat.Running ? $"on beat {row.OnBeatStrokes} of {row.Strokes}"
                                                      : $"rows {row.Strokes}   curls {stone.CurlsCounted}") + hill;
+        // While you curl: the set, the rep, how much you've slowed (fatigue) and the felt weight it gives.
+        string line3 = stone.CurlingRecently && stone.SetReps > 0
+            ? $"set {stone.SetNumber}  rep {stone.SetReps}  slowed {stone.VelocityLoss * 100f:0}%  " +
+              $"<color=#FFB347>weight {stone.FeltWeight * 100f:0}%</color>"
+            : "";
 
         string line4 = "";
         if (pace != null && (pace.Running || pace.AtStation))
@@ -139,18 +143,23 @@ public class WorkoutHud : MonoBehaviour
         else if (row.LastStrokeFeedback.Length > 0 && Time.time - row.LastStrokeTime < 1.2f)
             line5 = row.LastStrokeFeedback.StartsWith("on") ? $"<color=#7CFC9A>{row.LastStrokeFeedback}</color>"
                                                               : $"<color=#FF6B6B>{row.LastStrokeFeedback}</color>";
-        return line1 + "\n" + line2 + "\n" + line3 + (line4.Length > 0 ? "\n" + line4 : "") + (line5.Length > 0 ? "\n" + line5 : "");
+        return line1 + "\n" + line2 + (line3.Length > 0 ? "\n" + line3 : "") + (line4.Length > 0 ? "\n" + line4 : "") + (line5.Length > 0 ? "\n" + line5 : "");
     }
 
     string SummaryText()
     {
         float minutes = Mathf.Max(0.1f, activeTime / 60f);
         int onBeatPct = row.Strokes > 0 ? Mathf.RoundToInt(100f * row.OnBeatStrokes / row.Strokes) : 0;
+        string ghostLine = ghost == null ? ""
+            : ghost.NewBest ? "\n<color=#7CFC9A>NEW BEST RUN: you're the ghost now!</color>"
+            : ghost.HasGhost ? $"\nbest run: {ghost.BestTime:0} s" : "";
         return $"{Key}WORKOUT</color> ({stone.mass:0} kg)\n" +
-               $"{row.Strokes} rows ({onBeatPct}% on the beat), {stone.CurlsCounted} curls\n" +
+               $"{row.Strokes} rows, {stone.CurlsCounted} curls" +
+               (monitor != null ? $", about {monitor.Kcal:0} kcal, {monitor.AverageWatts:0} W rowing" : "") + "\n" +
                $"{row.Strokes / minutes:0} strokes/min, {row.MetresRowed:0} m, moving {MovingPercent():0}%" +
                (shotsTaken > 0 ? $"\nbaskets: {shotsMade} of {shotsTaken}" : "") +
-               (paceResults.Length > 0 ? "\npace: " + paceResults : "");
+               (paceResults.Length > 0 ? "\npace: " + paceResults : "") +
+               ghostLine;
     }
 
     public void OnShot(int shot, bool made, float errorMetres, float seconds)
@@ -213,7 +222,7 @@ public class WorkoutHud : MonoBehaviour
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", Inv);
             logPath = Path.Combine(Application.persistentDataPath, $"workout_{stamp}.csv");
             log = new StreamWriter(logPath, false) { AutoFlush = true };
-            log.WriteLine("time_s,run_time_s,event,value,value2,mass_kg,energy_j,power,rows,on_beat,curls,metres,speed,heaviness,x,y,z,mode");
+            log.WriteLine("time_s,run_time_s,event,value,value2,mass_kg,energy_j,power,rows,on_beat,curls,metres,speed,heaviness,x,y,z,mode,felt_weight");
             Debug.Log("WorkoutHud: logging to " + logPath);
         }
         catch (Exception e)
@@ -231,7 +240,7 @@ public class WorkoutHud : MonoBehaviour
         log.WriteLine(string.Join(",",
             F(Time.time - startTime), F(run), evt, F(value), F(value2), F(stone.mass), F(stone.Energy), F(stone.Power),
             row.Strokes.ToString(Inv), row.OnBeatStrokes.ToString(Inv), stone.CurlsCounted.ToString(Inv),
-            F(row.MetresRowed), F(row.Speed), F(heaviness), F(p.x), F(p.y), F(p.z), mode));
+            F(row.MetresRowed), F(row.Speed), F(heaviness), F(p.x), F(p.y), F(p.z), mode, F(stone.FeltWeight)));
     }
 
     static string F(float v) => v.ToString("0.###", Inv);
