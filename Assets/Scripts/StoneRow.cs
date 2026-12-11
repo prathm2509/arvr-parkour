@@ -36,7 +36,8 @@ public class StoneRow : MonoBehaviour
     public bool externalBrake = false;
     [Tooltip("Set by LocomotionTechnique each frame: quadratic water drag while you're in the river (0 elsewhere).")]
     public float waterDrag = 0f;
-    public float maxSpeed = 9f;
+    [Tooltip("Top speed (m/s). 6.5 since test 9 (11 Dec): at 8-9 m/s the player got dizzy and a headache.")]
+    public float maxSpeed = 6.5f;
     [Tooltip("How fast the glide turns toward where you face (degrees per second).")]
     public float steerDegreesPerSecond = 45f;
     [Tooltip("Push multiplier for a pull that starts on the beat.")]

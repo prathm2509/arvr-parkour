@@ -55,11 +55,13 @@ public class LocomotionTechnique : MonoBehaviour
     [Tooltip("How much uphill heaviness cuts each pull (0 = not at all, 1 = fully). The dumbbell still looks and feels heavier.")]
     [Range(0f, 1f)] public float uphillPushPenalty = 0.5f;
     [Tooltip("Share of your flight's forward speed you keep when you land (you roll out of a jump).")]
-    public float landingCarry = 0.75f;
+    public float landingCarry = 0.5f;
+    [Tooltip("The most speed (m/s) you keep from a landing. Test 9: every landing at 9 m/s, with dizziness.")]
+    public float maxLandingGlide = 5f;
     [Header("Landing shake (experiment; click a thumbstick in the game to switch it on/off)")]
     [Tooltip("On landing your view stumbles: a deep bounce, a sideways sway and a nod, dying out in about a second. "
            + "For experimenting only: moving the view without your own motion can cause motion sickness.")]
-    public bool landingShake = true;
+    public bool landingShake = false; // off by default since test 9 (dizziness, headache)
     public float shakeDipPerSpeed = 0.025f;
     public float maxShakeDip = 0.35f;
     public float shakeRollPerSpeed = 0.6f;
@@ -135,6 +137,7 @@ public class LocomotionTechnique : MonoBehaviour
     HoopStation hoop;
     CoinLayout layout;
     River river;
+    ComfortVignette vignette;
     bool inRiver;
     AudioClip splash;
     bool padLocked;             // aiming from a jump pad: the launch follows the pad's arc
@@ -234,6 +237,11 @@ public class LocomotionTechnique : MonoBehaviour
         Hills hills = GetComponent<Hills>();
         if (hills == null) hills = gameObject.AddComponent<Hills>();
         hills.Build();
+
+        // Comfort: the edges of the view darken while you move fast or speed up.
+        vignette = GetComponent<ComfortVignette>();
+        if (vignette == null) vignette = gameObject.AddComponent<ComfortVignette>();
+        vignette.Init(hmd.transform);
 
         // The river experiment at the end of part 2's flat road.
         river = GetComponent<River>();
@@ -380,6 +388,7 @@ public class LocomotionTechnique : MonoBehaviour
 
         if (snapTurn && !aiming) SnapTurn();
         UpdateRiver();
+        vignette.Tick(dt, flying ? velocity.magnitude : rowVelocity.magnitude);
         KeepBodyUnderHead();
         UpdateWind(dt);
         UpdateShake();
@@ -809,7 +818,7 @@ public class LocomotionTechnique : MonoBehaviour
         flying = false;
         grounded = everGrounded = true;
         float impact = Mathf.Max(0f, -velocity.y); // falling speed at touchdown (m/s)
-        row.SetVelocity(new Vector3(velocity.x, 0f, velocity.z) * landingCarry); // roll out of the jump
+        row.SetVelocity(Vector3.ClampMagnitude(new Vector3(velocity.x, 0f, velocity.z) * landingCarry, maxLandingGlide)); // roll out gently
         velocity = Vector3.zero;
 
         // Landing impact, stronger for harder landings: a thump in both controllers, a thud, and (if landingShake
