@@ -128,7 +128,7 @@ public class DumbbellStand : MonoBehaviour
         if (HeldIndex < 0) return;
         var b = bells[HeldIndex];
         b.position = stone.VisualPosition;
-        b.rotation = hand.rotation * Quaternion.Euler(40f, 0f, 0f);
+        b.rotation = stone.VisualRotation * Quaternion.Euler(40f, 0f, 0f); // the drawn hand (elbow-angle cue) or the real one
     }
 
     void PutBack(int i)

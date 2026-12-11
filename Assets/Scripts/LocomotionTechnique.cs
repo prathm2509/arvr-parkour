@@ -140,6 +140,9 @@ public class LocomotionTechnique : MonoBehaviour
     ComfortVignette vignette;
     GhostRace ghost;
     RowingMonitor monitor;
+    ArmModel arm;
+    Transform hiddenModelHand;                 // the hand whose controller model is hidden behind the drawn arm
+    readonly List<Renderer> hiddenModel = new();
     bool modeArmed = true;
     bool inRiver;
     AudioClip splash;
@@ -193,6 +196,13 @@ public class LocomotionTechnique : MonoBehaviour
         stone.SetVisible(false);          // the dumbbell is drawn instead of the stone sphere
         stone.rumbleWhileLifting = true;
 
+        // The estimated arm for the elbow-angle weight cue (inverse kinematics; the professor's suggestion, 11 Dec).
+        arm = GetComponent<ArmModel>();
+        if (arm == null) arm = gameObject.AddComponent<ArmModel>();
+        arm.Init(transform, hmd.transform);
+        arm.SetHand(stoneHand, stoneCtrl == rightController);
+        stone.arm = arm;
+
         row = GetComponent<StoneRow>();
         if (row == null) row = gameObject.AddComponent<StoneRow>();
         row.Init(transform, hmd.transform, rig.leftHandAnchor, leftController, rig.rightHandAnchor, rightController);
@@ -228,6 +238,8 @@ public class LocomotionTechnique : MonoBehaviour
         hud.monitor = monitor;
         hud.ghost = ghost;
         hud.Log("fatigue_mode", (int)stone.fatigueMode);
+        hud.Log("weight_cue", (int)stone.weightCue);
+        stone.RepRejected += reason => { hud.Flash(reason, 1.3f); hud.Log("rep_rejected", stone.mass); };
 
         hoop = GetComponent<HoopStation>();
         if (hoop == null) hoop = gameObject.AddComponent<HoopStation>();
@@ -406,6 +418,7 @@ public class LocomotionTechnique : MonoBehaviour
         UpdateRiver();
         vignette.Tick(dt, flying ? velocity.magnitude : rowVelocity.magnitude);
         ghost.Tick();
+        UpdateArmVisuals();
         monitor.Tick(dt, flying ? 0f : rowVelocity.magnitude, busyWithTask, picked, started);
         UpdateFatigueModeSwitch();
         KeepBodyUnderHead();
@@ -474,6 +487,22 @@ public class LocomotionTechnique : MonoBehaviour
 
     // The basketball station ended (all shots, skipped, or respawned): bring the dumbbell back and
     // hand the results to the course's record (it prints the part sums divided by 5 as averages).
+    // While you hold the dumbbell with the elbow-angle cue, draw the estimated arm and hide that hand's controller
+    // model, so the drawn (lagging) arm reads as yours. At a station or with the hand-sag cue, the controller shows.
+    void UpdateArmVisuals()
+    {
+        bool showArm = picked && !hoop.Active && stone.UsesArm;
+        arm.SetVisible(showArm);
+        Transform want = showArm ? stoneHand : null;
+        if (want == hiddenModelHand) return;
+        foreach (Renderer r in hiddenModel) if (r != null) r.enabled = true;
+        hiddenModel.Clear();
+        hiddenModelHand = want;
+        if (want == null) return;
+        foreach (Renderer r in want.GetComponentsInChildren<Renderer>(true))
+            if (r.enabled) { r.enabled = false; hiddenModel.Add(r); }
+    }
+
     void FinishHoop()
     {
         hoopDoneSection = section;
@@ -570,6 +599,7 @@ public class LocomotionTechnique : MonoBehaviour
         AssignHands(want);
         hoop.SetHand(stoneHand, stoneCtrl);
         stone.SetHand(stoneHand, stoneCtrl);
+        arm.SetHand(stoneHand, stoneCtrl == rightController);
     }
 
     void AssignHands(OVRInput.Controller stoneController)
@@ -876,7 +906,7 @@ public class LocomotionTechnique : MonoBehaviour
         }
     }
 
-    // Flick a thumbstick down to cycle the dumbbell's fatigue mode (for comparing conditions). Logged.
+    // Flick a thumbstick down to cycle the fatigue mode, up to switch the weight cue (for comparing conditions). Logged.
     void UpdateFatigueModeSwitch()
     {
         float y = 0f;
@@ -886,7 +916,16 @@ public class LocomotionTechnique : MonoBehaviour
             float v = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, c).y;
             if (Mathf.Abs(v) > Mathf.Abs(y)) y = v;
         }
-        if (modeArmed && y < -0.8f)
+        if (modeArmed && y > 0.8f)
+        {
+            // Flick up: switch how the weight is shown (elbow angle of the drawn arm, or the hand-position sag).
+            modeArmed = false;
+            var cue = stone.weightCue == StoneCharger.WeightCue.ElbowAngle ? StoneCharger.WeightCue.HandSag : StoneCharger.WeightCue.ElbowAngle;
+            stone.SetWeightCue(cue);
+            hud.Flash(cue == StoneCharger.WeightCue.ElbowAngle ? "weight shown by: ELBOW ANGLE (the arm lags)" : "weight shown by: HAND SAG", 2.5f);
+            hud.Log("weight_cue", (int)cue);
+        }
+        else if (modeArmed && y < -0.8f)
         {
             modeArmed = false;
             var next = (StoneCharger.FatigueMode)(((int)stone.fatigueMode + 1) % 3);

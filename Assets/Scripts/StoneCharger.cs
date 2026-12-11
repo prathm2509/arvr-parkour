@@ -17,6 +17,9 @@ using UnityEngine;
 public class StoneCharger : MonoBehaviour
 {
     public enum FatigueMode { Off, EaseWhenTired, HeavierWhenTired }
+    // How the weight is shown: the hand-position offset (sag and lag, Breaking the Tracking) or the elbow-angle offset
+    // of an estimated arm (ArmModel, the professor's suggestion of 11 Dec).
+    public enum WeightCue { HandSag, ElbowAngle }
 
     [Header("Dumbbell and energy")]
     [Tooltip("Mass (kg) of the dumbbell in your hand; set when you pick one up.")]
@@ -46,6 +49,11 @@ public class StoneCharger : MonoBehaviour
     public float[] sagByCurls = { 0f, 0.02f, 0.07f, 0.15f };
     public float[] lagByCurls = { 0.05f, 0.065f, 0.09f, 0.11f };
     public float maxGap = 0.25f;
+
+    [Header("Weight cue")]
+    public WeightCue weightCue = WeightCue.ElbowAngle;
+    [Tooltip("Set by LocomotionTechnique. Without it (the gym test scripts) the hand-sag cue is used.")]
+    public ArmModel arm;
 
     [Header("Fatigue-adaptive felt weight")]
     public FatigueMode fatigueMode = FatigueMode.EaseWhenTired;
@@ -84,7 +92,9 @@ public class StoneCharger : MonoBehaviour
     public float VelocityLoss => velocityLoss;
     public float FeltWeight => feltFactor;
     public bool CurlingRecently => Time.time - lastRepTime < setGap;
-    public event Action<float, float, float> RepMeasured;                        // lifting speed (m/s), velocity loss, felt-weight target
+    public event Action<float, float, float> RepMeasured;
+    public event Action<string> RepRejected;                                     // why a curl didn't count
+    public bool UsesArm => arm != null && weightCue == WeightCue.ElbowAngle;                        // lifting speed (m/s), velocity loss, felt-weight target
 
     readonly CurlCounter counter = new();
     Transform rig, hand, head;
@@ -94,6 +104,8 @@ public class StoneCharger : MonoBehaviour
     Vector3 stoneLocal, stoneVel, prevHandLocal;
     float shownFill = -1f;
     float feltTarget = 1f, upTime, upDist, lastRepTime = -100f;
+    bool pending, pendingTooClose;
+    float pendingUntil, pendingVel, pendingRise, realPeak, drawnPeak;
     bool ready, rumbling, buzzing;
     Coroutine buzzRoutine;
 
@@ -142,44 +154,64 @@ public class StoneCharger : MonoBehaviour
         float riseSpeed = (handLocal.y - prevHandLocal.y) / Mathf.Max(dt, 1e-4f);
         prevHandLocal = handLocal;
 
+        if (UsesArm) arm.Tick(dt, mass * feltFactor * heaviness);
+
         if (!chargingEnabled)
         {
             counter.Reset(); // start fresh when counting resumes, so a half-finished movement can't count
             upTime = upDist = 0f;
+            pending = false;
+            realPeak = drawnPeak = 0f;
         }
         else
         {
             // Lifting speed for the fatigue measure: only the upward part of the movement counts.
             if (riseSpeed > 0.05f) { upTime += dt; upDist += riseSpeed * dt; }
+            if (UsesArm)
+            {
+                realPeak = Mathf.Max(realPeak, arm.RealFlexion);
+                drawnPeak = Mathf.Max(drawnPeak, arm.DrawnFlexion);
+            }
 
             // Hand relative to the head in the real room (rig space), so moving the rig never looks like a curl.
             Vector3 rel = handLocal - rig.InverseTransformPoint(head.position);
             int result = counter.Step(rel);
-            if (result > 0) MeasureRep();
-            if (result != 0) upTime = upDist = 0f;
             if (result > 0)
             {
-                if (Vector3.Distance(hand.position, head.position) < headSafetyRadius)
+                float v = upTime > 0.05f ? upDist / upTime : 0f;
+                bool tooClose = Vector3.Distance(hand.position, head.position) < headSafetyRadius;
+                if (UsesArm)
                 {
-                    Buzz(1f, 0.3f); // too close to the face: warning, no credit
+                    // Elbow-angle cue: wait 0.35 s, the drawn arm may still be catching up.
+                    pending = true;
+                    pendingUntil = Time.time + 0.35f;
+                    pendingVel = v;
+                    pendingTooClose = tooClose;
+                    pendingRise = counter.LastRise;
                 }
-                else if (energy < Capacity - 0.01f)
-                {
-                    float joules = mass * G * Mathf.Clamp(counter.LastRise, 0.2f, 0.6f);
-                    energy = Mathf.Min(Capacity, energy + joules);
-                    curlsCounted++;
-                    Buzz(0.6f, 0.12f);
-                    CurlCounted?.Invoke(joules);
-                }
-                else
-                {
-                    Buzz(0.15f, 0.05f); // the set is already full
-                }
+                else Credit(v, tooClose, counter.LastRise);
             }
             else if (result < 0)
             {
                 curlsRejected++;
                 lastRejectReason = counter.LastReason;
+                realPeak = drawnPeak = 0f;
+            }
+            if (result != 0) upTime = upDist = 0f;
+
+            // Did the drawn (lagging) arm reach the top? A quick flick with a heavy dumbbell doesn't.
+            if (pending && Time.time >= pendingUntil)
+            {
+                pending = false;
+                if (arm.CaughtUp(drawnPeak, realPeak)) Credit(pendingVel, pendingTooClose, pendingRise);
+                else
+                {
+                    curlsRejected++;
+                    lastRejectReason = "too fast: control the weight";
+                    Buzz(0.25f, 0.05f);
+                    RepRejected?.Invoke(lastRejectReason);
+                }
+                realPeak = drawnPeak = 0f;
             }
         }
 
@@ -224,10 +256,25 @@ public class StoneCharger : MonoBehaviour
         stoneVis.position = rig.TransformPoint(stoneLocal);
     }
 
-    // One counted curl: its mean lifting speed, the set's velocity loss, and the new felt-weight target.
-    void MeasureRep()
+    // A curl that counts: credit its energy (unless the controller came too close to the face) and measure it.
+    void Credit(float v, bool tooClose, float rise)
     {
-        float v = upTime > 0.05f ? upDist / upTime : 0f;
+        if (tooClose) { Buzz(1f, 0.3f); return; } // too close to the face: warning, no credit
+        MeasureRep(v);
+        if (energy < Capacity - 0.01f)
+        {
+            float joules = mass * G * Mathf.Clamp(rise, 0.2f, 0.6f);
+            energy = Mathf.Min(Capacity, energy + joules);
+            curlsCounted++;
+            Buzz(0.6f, 0.12f);
+            CurlCounted?.Invoke(joules);
+        }
+        else Buzz(0.15f, 0.05f); // the set is already full
+    }
+
+    // One counted curl: its mean lifting speed, the set's velocity loss, and the new felt-weight target.
+    void MeasureRep(float v)
+    {
         if (v <= 0.05f) return;
         if (Time.time - lastRepTime > setGap) { setNumber++; setReps = 0; refVelocity = 0f; }
         lastRepTime = Time.time;
@@ -292,7 +339,10 @@ public class StoneCharger : MonoBehaviour
 
     // Where the (sagging, lagging) weight is drawn this frame, so another object, such as a
     // dumbbell, can follow it instead of the sphere. Updated even while the sphere is hidden.
-    public Vector3 VisualPosition => stoneVis != null ? stoneVis.position : Vector3.zero;
+    public Vector3 VisualPosition => UsesArm && arm.Ready ? arm.DrawnHand : stoneVis != null ? stoneVis.position : Vector3.zero;
+    public Quaternion VisualRotation => UsesArm && arm.Ready ? arm.DrawnRotation : hand != null ? hand.rotation : Quaternion.identity;
+
+    public void SetWeightCue(WeightCue cue) => weightCue = cue;
 
     // Make the weight feel like one fixed mass: the same sag and lag at every power level.
     public void SetFixedWeight(float sag, float lag)
