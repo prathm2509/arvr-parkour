@@ -211,9 +211,17 @@ def map_chart(paths, marks, width=660, height=520, desc=""):
     X = lambda x: m + (x - min(allx)) * s
     Z = lambda z: height - m - (z - min(allz)) * s
     o = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(desc)}" class="chart">']
+    # Boxes already taken (every marker, then each label as it's placed): labels avoid all of them.
+    placed = [(X(x) - 5, X(x) + 5, Z(z) + 4) for (x, z, _) in marks]
     for (x, z, lab) in marks:
         o.append(f'<rect x="{X(x) - 4:.1f}" y="{Z(z) - 4:.1f}" width="8" height="8" rx="2" class="mark"><title>{html.escape(lab)}</title></rect>')
-        o.append(f'<text x="{X(x) + 8:.1f}" y="{Z(z) + 4:.1f}" class="tick">{html.escape(lab)}</text>')
+        w = 6.5 * len(lab)
+        # Try right, left, above, below; take the first spot that doesn't overlap a label already placed.
+        spots = [(X(x) + 8, Z(z) + 4), (X(x) - 8 - w, Z(z) + 4), (X(x) - w / 2, Z(z) - 10), (X(x) - w / 2, Z(z) + 18)]
+        free = lambda sx, sy: not any(abs(sy - py) < 13 and sx < px1 and sx + w > px0 for (px0, px1, py) in placed)
+        sx, sy = next((s for s in spots if free(*s)), spots[-1])
+        o.append(f'<text x="{sx:.1f}" y="{sy:.1f}" class="tick">{html.escape(lab)}</text>')
+        placed.append((sx, sx + w, sy))
     for p in paths:
         pts = p["pts"][:: max(1, len(p["pts"]) // 900)]
         if len(pts) < 2:
