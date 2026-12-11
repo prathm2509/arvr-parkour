@@ -111,7 +111,9 @@ public class StoneCharger : MonoBehaviour
     // estimated elbow angle refused 23 of 48 curls almost at random, because the angle estimate is noisy).
     float drawnY, drawnYVel, liftMinY = float.MaxValue, liftMaxY = float.MinValue, drawnMaxY = float.MinValue;
     [Tooltip("With the elbow-angle cue, the lagging hand height must reach this share of the real lift for a curl to count.")]
-    public float catchUpShare = 0.85f;
+    public float catchUpShare = 0.7f;   // test 13: 0.85 refused 28 of 44 curls with 10 kg; 0.7 refuses only real flicks
+    [Tooltip("Seconds after the hand turns down that the lagging dumbbell still has to reach the top.")]
+    public float catchUpWindow = 0.5f;
     bool ready, rumbling, buzzing;
     Coroutine buzzRoutine;
 
@@ -194,7 +196,7 @@ public class StoneCharger : MonoBehaviour
                 {
                     // Elbow-angle cue: wait 0.35 s, the drawn arm may still be catching up.
                     pending = true;
-                    pendingUntil = Time.time + 0.35f;
+                    pendingUntil = Time.time + catchUpWindow;
                     pendingVel = v;
                     pendingTooClose = tooClose;
                     pendingRise = counter.LastRise;
@@ -221,7 +223,7 @@ public class StoneCharger : MonoBehaviour
                 {
                     curlsRejected++;
                     TooFastCount++;
-                    lastRejectReason = $"too fast for {mass:0} kg: lift over ~{Mathf.Max(0.4f, 3f * arm.Lag):0.0} s, pause at the top";
+                    lastRejectReason = $"too fast for {mass:0} kg: lift over ~{Mathf.Max(0.3f, 1.5f * arm.Lag):0.0} s, or pause at the top";
                     Buzz(0.25f, 0.05f);
                     RepRejected?.Invoke(lastRejectReason);
                 }
