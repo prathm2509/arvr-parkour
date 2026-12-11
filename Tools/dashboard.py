@@ -72,6 +72,19 @@ def stamp_of(path):
         return None
 
 
+def course_by_date(stamp):
+    """Runs before the course version was logged (11 Dec): infer it from when the matching build was installed."""
+    if stamp is None:
+        return "unknown"
+    if stamp >= dt.datetime(2026, 12, 11, 23, 48):
+        return "r5h6p4"            # five rivers
+    if stamp >= dt.datetime(2026, 12, 9, 16, 30):
+        return "r1h6p4"            # one river (9 Dec 16:25 build)
+    if stamp >= dt.datetime(2026, 12, 9, 16, 5):
+        return "r0h6p4"            # hills, no river yet
+    return "early (no hills)"
+
+
 def read_workout(path):
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -86,7 +99,23 @@ def read_workout(path):
     made, missed = len(ev("shot_made")), len(ev("shot_missed"))
     modes = ev("fatigue_mode")
     picks = ev("pick")
+    course = next((r["event"].split(":", 1)[1] for r in rows if r["event"].startswith("course:")), None) or course_by_date(stamp_of(path))
+    # The combined score, as in the game (WorkoutHud.Score): coins x 10, baskets x 25, good curls x 0.6 x kg minus
+    # 2 per too-fast curl, strokes x 1, 40 x kcal per minute, time bonus 600 - seconds.
+    time_s = num(fin[0]["value"]) if fin else float("nan")
+    mass = num(picks[0]["value"]) if picks else 5.0
+    kcal = num(ticks[-1]["value2"]) if ticks else 0.0
+    parts = {
+        "coins": 10 * len(ev("coin")), "baskets": 25 * made,
+        "curls": 0.6 * mass * len(ev("curl")) - 2 * len(ev("rep_rejected")),
+        "rowing": float(len(ev("row"))),
+        "intensity": 40 * kcal / max(0.5, (time_s if time_s == time_s else 60) / 60),
+        "time": max(0.0, 600 - time_s) if time_s == time_s else 0.0,
+    }
+    logged = ev("score")
+    score = num(logged[0]["value"]) if logged else sum(parts.values())
     return {
+        "course": course, "score": score if fin else float("nan"), "parts": parts, "too_fast": len(ev("rep_rejected")),
         "path": path, "stamp": stamp_of(path), "rows": rows,
         "finished": bool(fin), "time": num(fin[0]["value"]) if fin else float("nan"),
         "coins": len(ev("coin")), "strokes": len(ev("row")), "curls": len(ev("curl")),
@@ -276,13 +305,12 @@ def mmss(sec):
 def build(watch=False):
     runs = [r for r in (read_workout(p) for p in sorted(glob.glob(os.path.join(LOGS, "workout_*.csv")))) if r]
     ghosts = [read_ghost(p) for p in sorted(glob.glob(os.path.join(LOGS, "ghost_run_*.csv")))]
-    best_file = os.path.join(LOGS, "ghost_best.csv")
-    best = read_ghost(best_file) if os.path.exists(best_file) else None
-    finished_ghosts = [g for g in ghosts if g["finish"] == g["finish"]]
-    if best is None or best["finish"] != best["finish"]:
-        best = min(finished_ghosts, key=lambda g: g["finish"]) if finished_ghosts else None
-
     latest = runs[-1] if runs else None
+    # The best run to compare with: the best-scoring finished run on the SAME course version (as in the game).
+    best_file = os.path.join(LOGS, f'ghost_best_{latest["course"]}.csv') if latest else ""
+    best = read_ghost(best_file) if best_file and os.path.exists(best_file) else None
+    if best is not None and best["finish"] != best["finish"]:
+        best = None
     # The ghost recording of the latest run starts within 30 minutes after the app started.
     latest_ghost = None
     if latest and latest["stamp"]:
@@ -291,6 +319,8 @@ def build(watch=False):
 
     done = [r for r in runs if r["finished"]]
     best_time = min((r["time"] for r in done), default=float("nan"))
+    same_course = [r for r in done if latest and r["course"] == latest["course"]]
+    best_score = max((r["score"] for r in same_course), default=float("nan"))
 
     parts = [f'<!doctype html><html><head><meta charset="utf-8"><title>VR parkour workout dashboard</title>'
              + ('<meta http-equiv="refresh" content="15">' if watch else "")
@@ -302,8 +332,10 @@ def build(watch=False):
     if latest:
         t = latest["time"]
         parts.append('<div class="tiles">' + "".join([
-            tile("Latest course time", mmss(t) if t == t else "not finished", f'{latest["stamp"]:%d %b, %H:%M}' if latest["stamp"] else ""),
-            tile("Best course time", mmss(best_time), f"{len(done)} finished runs"),
+            tile("Latest score", "–" if latest["score"] != latest["score"] else f'{latest["score"]:,.0f}',
+                 f'{mmss(t)} · {latest["stamp"]:%d %b, %H:%M}' if latest["stamp"] and t == t else "not finished"),
+            tile("Best score, this course", "–" if best_score != best_score else f"{best_score:,.0f}",
+                 f'course {latest["course"]}, {len(same_course)} finished run' + ("" if len(same_course) == 1 else "s")),
             tile("Coins", f'{latest["coins"]}', "of 69"),
             tile("Rowing strokes", f'{latest["strokes"]}'),
             tile("Curls", f'{latest["curls"]}', f'{latest["mass"]:.0f} kg dumbbell' if latest["mass"] == latest["mass"] else ""),
@@ -312,11 +344,12 @@ def build(watch=False):
             tile("Baskets", f'{latest["made"]} of {latest["shots"]}' if latest["shots"] else "–"),
         ]) + "</div>")
 
-    # Course time per finished run.
-    pts = [(i + 1, r["time"]) for i, r in enumerate(done)]
-    tip = lambda x, y: f'Run {int(x)}: {mmss(y)} ({done[int(x) - 1]["stamp"]:%d %b %H:%M})' if done[int(x) - 1]["stamp"] else f"{y:.0f} s"
-    chart_time = line_chart([{"name": "course time", "var": "--series-1", "points": pts, "tip": tip}],
-                            "finished run (in order)", "seconds", desc="Course time per finished run")
+    # Score per finished run (the combined "best"); runs before the score existed are scored from their logs.
+    pts = [(i + 1, r["score"]) for i, r in enumerate(done)]
+    tip = lambda x, y: (f'Run {int(x)}: {y:,.0f} points, {mmss(done[int(x) - 1]["time"])}, course {done[int(x) - 1]["course"]}'
+                        + (f' ({done[int(x) - 1]["stamp"]:%d %b %H:%M})' if done[int(x) - 1]["stamp"] else ""))
+    chart_time = line_chart([{"name": "score", "var": "--series-1", "points": pts, "tip": tip}],
+                            "finished run (in order)", "points", desc="Combined score per finished run")
 
     # Speed through the course: latest vs best.
     sp = []
@@ -367,7 +400,9 @@ def build(watch=False):
     legend = " &nbsp; ".join(key(p["var"], p["name"]) for p in paths)
 
     parts.append('<div class="grid2">')
-    parts.append(f'<div class="card"><h2>Course time per finished run</h2><p class="what">Lower is faster. Hover a point for the date.</p>{chart_time}</div>')
+    parts.append(f'<div class="card"><h2>Score per finished run</h2><p class="what">Coins x 10, baskets x 25, good curls x 0.6 x kg '
+                 f'(minus 2 per too-fast curl), strokes x 1, 40 x kcal per minute, plus 600 minus seconds. Higher is better. '
+                 f'Runs before 11 Dec have no calorie data. Hover a point for details.</p>{chart_time}</div>')
     parts.append(f'<div class="card"><h2>Speed through the course</h2><p class="what">Head speed from the ghost recordings, smoothed over 1 s.</p>{chart_speed}</div>')
     parts.append(f'<div class="card"><h2>The dumbbell: lifting speed per curl</h2><p class="what">Curls slow down as you tire. '
                  f'Fatigue mode: {html.escape(latest["mode"] or "not logged") if latest else "-"}.</p>{chart_reps}'
@@ -381,13 +416,14 @@ def build(watch=False):
     for r in reversed(runs):
         rows_html.append("<tr>" + "".join(f"<td>{c}</td>" for c in [
             f'{r["stamp"]:%d %b %H:%M}' if r["stamp"] else os.path.basename(r["path"]),
-            mmss(r["time"]) if r["finished"] else "not finished", r["coins"], r["strokes"], r["curls"],
+            "–" if r["score"] != r["score"] else f'{r["score"]:,.0f}', html.escape(r["course"]),
+            mmss(r["time"]) if r["finished"] else "not finished", r["coins"], r["strokes"], f'{r["curls"]} ({r["too_fast"]} too fast)' if r["too_fast"] else r["curls"],
             f'{r["made"]}/{r["shots"]}' if r["shots"] else "–", r["launches"],
             "–" if r["top_speed"] != r["top_speed"] else f'{r["top_speed"]:.1f}',
             "–" if r["kcal"] != r["kcal"] else f'{r["kcal"]:.0f}',
             "–" if r["watts"] != r["watts"] else f'{r["watts"]:.0f}',
             "–" if r["mass"] != r["mass"] else f'{r["mass"]:.0f}', html.escape(r["mode"] or "–")]) + "</tr>")
-    parts.append('<div class="card"><h2>Every run</h2><table><tr><th>Run</th><th>Time</th><th>Coins</th><th>Strokes</th>'
+    parts.append('<div class="card"><h2>Every run</h2><table><tr><th>Run</th><th>Score</th><th>Course</th><th>Time</th><th>Coins</th><th>Strokes</th>'
                  '<th>Curls</th><th>Baskets</th><th>Launches</th><th>Top speed (m/s)</th><th>kcal</th><th>Watts</th>'
                  '<th>Dumbbell (kg)</th><th>Fatigue mode</th></tr>' + "".join(rows_html) + "</table></div>")
     parts.append("</body></html>")

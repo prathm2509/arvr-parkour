@@ -9,11 +9,17 @@ using UnityEngine;
 // (+) or ahead (-) of it you are at this point of the course. Racing a ghost of your past self raised performance and
 // motivation over four weeks in "Race Yourselves" (Michael and Lutteroth, CHI 2020). It also echoes the pitch theme,
 // "leave part of yourself behind".
-// Files on the headset (Android/data/<app>/files): ghost_run_<time>.csv per run, ghost_best.csv = the fastest finished.
+// 11 Dec, later: "best" is the highest combined SCORE (WorkoutHud.Score: coins, baskets, curls, rowing, intensity, time),
+// not the fastest time, and only runs on the same course version are compared (a run without the rivers isn't a fair
+// ghost). Files on the headset (Android/data/<app>/files): ghost_run_<time>.csv per run,
+// ghost_best_<course>.csv = the best-scoring finished run on that course version.
 // LocomotionTechnique adds this component automatically and calls Tick every frame.
 public class GhostRace : MonoBehaviour
 {
     public bool ghostOn = true;
+    [Tooltip("Course version (set by LocomotionTechnique from its rivers, hills and pads). Each version has its own best.")]
+    public string course = "";
+    public System.Func<float> scoreProvider;   // the run's final score (set by LocomotionTechnique)
     [Tooltip("Seconds between recorded samples.")]
     public float sampleInterval = 0.1f;
 
@@ -22,6 +28,8 @@ public class GhostRace : MonoBehaviour
     public float BestTime { get; private set; }
     public float GapSeconds { get; private set; } // + = you are behind the ghost at this point of the course
     public bool NewBest { get; private set; }
+    public float BestScore { get; private set; }
+    public float RunScore { get; private set; }
     public float RunTime { get; private set; }
 
     struct Sample { public float t; public Vector3 head, left, right; public float yaw; }
@@ -39,7 +47,7 @@ public class GhostRace : MonoBehaviour
     TextMesh gLabel;
 
     string Dir => Application.persistentDataPath;
-    string BestPath => Path.Combine(Dir, "ghost_best.csv");
+    string BestPath => Path.Combine(Dir, "ghost_best_" + (course.Length > 0 ? course : "course") + ".csv");
 
     public void Init(ParkourCounter parkourCounter, Transform headTransform, Transform left, Transform right)
     {
@@ -107,19 +115,22 @@ public class GhostRace : MonoBehaviour
     void FinishRecording(float time)
     {
         WriteSample(time);
+        RunScore = scoreProvider != null ? scoreProvider() : 0f;
         rec.WriteLine("#finish," + F(time));
+        rec.WriteLine("#score," + F(RunScore));
+        rec.WriteLine("#course," + course);
         rec.Dispose();
         rec = null;
         recording = false;
         finished = true;
         RunTime = time;
-        if (BestTime <= 0f || time < BestTime)
+        if (BestTime <= 0f || RunScore > BestScore)
         {
             try
             {
                 File.Copy(recPath, BestPath, true);
                 NewBest = true;
-                Debug.Log($"GhostRace: new best {time:0.0} s");
+                Debug.Log($"GhostRace: new best score {RunScore:0} ({time:0.0} s) on course {course}");
             }
             catch (Exception e) { Debug.LogWarning("GhostRace: could not save the best run: " + e.Message); }
         }
@@ -129,7 +140,8 @@ public class GhostRace : MonoBehaviour
     {
         samples.Clear();
         BestTime = 0f;
-        if (!File.Exists(BestPath)) return;
+        BestScore = 0f;
+        if (!File.Exists(BestPath)) { Debug.Log($"GhostRace: no best run yet on course {course}"); return; }
         try
         {
             foreach (string line in File.ReadAllLines(BestPath))
@@ -137,6 +149,8 @@ public class GhostRace : MonoBehaviour
                 if (line.StartsWith("t,")) continue;
                 string[] p = line.Split(',');
                 if (line.StartsWith("#finish")) { if (p.Length > 1) BestTime = P(p[1]); continue; }
+                if (line.StartsWith("#score")) { if (p.Length > 1) BestScore = P(p[1]); continue; }
+                if (line.StartsWith("#")) continue;
                 if (p.Length < 11) continue;
                 samples.Add(new Sample
                 {
@@ -148,7 +162,7 @@ public class GhostRace : MonoBehaviour
                 });
             }
             if (BestTime <= 0f) samples.Clear(); // an unfinished run is no ghost
-            Debug.Log($"GhostRace: best run {BestTime:0.0} s, {samples.Count} samples");
+            Debug.Log($"GhostRace: best run on course {course}: score {BestScore:0}, {BestTime:0.0} s, {samples.Count} samples");
         }
         catch (Exception e) { Debug.LogWarning("GhostRace: could not load the best run: " + e.Message); samples.Clear(); }
     }
@@ -167,7 +181,7 @@ public class GhostRace : MonoBehaviour
         gRight.position = Vector3.Lerp(a.right, b.right, f);
         gLabelT.position = h + Vector3.up * 0.3f;
         bool ended = t >= samples[samples.Count - 1].t;
-        gLabel.text = ended ? $"BEST {BestTime:0} s\nfinished" : $"BEST {BestTime:0} s";
+        gLabel.text = ended ? $"BEST {BestScore:0} pts\nfinished" : $"BEST {BestScore:0} pts";
     }
 
     // The last sample at or before time t (binary search; samples are in time order).

@@ -12,8 +12,8 @@ using UnityEngine;
 //   5. The DRAWN forearm bends less and later than yours: its angle chases gain x your angle with a lag (a critically
 //      damped spring). A heavier dumbbell (mass x felt weight x slope) means a lower gain and a longer lag.
 //      The offset is added to the drawn elbow angle, and the dumbbell and fist are drawn at the drawn hand.
-//   6. StoneCharger uses CaughtUp: a curl only counts if the drawn arm reached (close to) its full bend, so a quick
-//      flick with a heavy dumbbell doesn't count: you have to curl slowly and under control.
+//   6. StoneCharger checks each curl with the same lag applied to your hand's height (more reliable than the estimated
+//      angle, test 12): a quick flick with a heavy dumbbell doesn't count, so you have to curl slowly and under control.
 // Pseudo-haptic weight by a control/display ratio, as in Rietzler et al. CHI 2018 (positional) and Moosavi et al. 2023
 // (lifting), here applied to the elbow joint angle instead of the hand position.
 public class ArmModel : MonoBehaviour
@@ -42,6 +42,7 @@ public class ArmModel : MonoBehaviour
     public float RealFlexion => realFlexion;
     public float DrawnFlexion => drawnFlexion;
     public float Gain => gain;
+    public float Lag => lag;      // seconds; StoneCharger's curl check uses the same lag
     public bool Ready { get; private set; }
 
     Transform rig, head, hand;

@@ -94,6 +94,7 @@ public class StoneCharger : MonoBehaviour
     public bool CurlingRecently => Time.time - lastRepTime < setGap;
     public event Action<float, float, float> RepMeasured;
     public event Action<string> RepRejected;                                     // why a curl didn't count
+    public int TooFastCount { get; private set; }                               // curls refused as too fast
     public bool UsesArm => arm != null && weightCue == WeightCue.ElbowAngle;                        // lifting speed (m/s), velocity loss, felt-weight target
 
     readonly CurlCounter counter = new();
@@ -104,8 +105,13 @@ public class StoneCharger : MonoBehaviour
     Vector3 stoneLocal, stoneVel, prevHandLocal;
     float shownFill = -1f;
     float feltTarget = 1f, upTime, upDist, lastRepTime = -100f;
-    bool pending, pendingTooClose;
-    float pendingUntil, pendingVel, pendingRise, realPeak, drawnPeak;
+    bool pending, pendingTooClose, drawnInit;
+    float pendingUntil, pendingVel, pendingRise;
+    // The curl check: a lagging copy of your hand's height must reach most of your real lift (test 12: checking the
+    // estimated elbow angle refused 23 of 48 curls almost at random, because the angle estimate is noisy).
+    float drawnY, drawnYVel, liftMinY = float.MaxValue, liftMaxY = float.MinValue, drawnMaxY = float.MinValue;
+    [Tooltip("With the elbow-angle cue, the lagging hand height must reach this share of the real lift for a curl to count.")]
+    public float catchUpShare = 0.85f;
     bool ready, rumbling, buzzing;
     Coroutine buzzRoutine;
 
@@ -161,20 +167,24 @@ public class StoneCharger : MonoBehaviour
             counter.Reset(); // start fresh when counting resumes, so a half-finished movement can't count
             upTime = upDist = 0f;
             pending = false;
-            realPeak = drawnPeak = 0f;
+            drawnInit = false;
+            liftMinY = float.MaxValue; liftMaxY = drawnMaxY = float.MinValue;
         }
         else
         {
             // Lifting speed for the fatigue measure: only the upward part of the movement counts.
             if (riseSpeed > 0.05f) { upTime += dt; upDist += riseSpeed * dt; }
-            if (UsesArm)
-            {
-                realPeak = Mathf.Max(realPeak, arm.RealFlexion);
-                drawnPeak = Mathf.Max(drawnPeak, arm.DrawnFlexion);
-            }
-
             // Hand relative to the head in the real room (rig space), so moving the rig never looks like a curl.
             Vector3 rel = handLocal - rig.InverseTransformPoint(head.position);
+
+            // The lagging copy of your hand's height (same lag as the drawn arm: heavier = later).
+            if (!drawnInit) { drawnY = rel.y; drawnYVel = 0f; drawnInit = true; }
+            float om = 2f / Mathf.Max(0.02f, arm != null ? arm.Lag : 0.1f);
+            drawnYVel += (om * om * (rel.y - drawnY) - 2f * om * drawnYVel) * dt;
+            drawnY += drawnYVel * dt;
+            liftMinY = Mathf.Min(liftMinY, rel.y);
+            liftMaxY = Mathf.Max(liftMaxY, rel.y);
+            drawnMaxY = Mathf.Max(drawnMaxY, drawnY);
             int result = counter.Step(rel);
             if (result > 0)
             {
@@ -195,23 +205,28 @@ public class StoneCharger : MonoBehaviour
             {
                 curlsRejected++;
                 lastRejectReason = counter.LastReason;
-                realPeak = drawnPeak = 0f;
+                liftMinY = liftMaxY = rel.y;
+                drawnMaxY = drawnY;
             }
             if (result != 0) upTime = upDist = 0f;
 
-            // Did the drawn (lagging) arm reach the top? A quick flick with a heavy dumbbell doesn't.
+            // Did the lagging dumbbell reach the top? A quick flick with a heavy dumbbell doesn't.
             if (pending && Time.time >= pendingUntil)
             {
                 pending = false;
-                if (arm.CaughtUp(drawnPeak, realPeak)) Credit(pendingVel, pendingTooClose, pendingRise);
+                float lift = liftMaxY - liftMinY;
+                bool caughtUp = lift > 0.05f && drawnMaxY - liftMinY >= catchUpShare * lift;
+                if (caughtUp) Credit(pendingVel, pendingTooClose, pendingRise);
                 else
                 {
                     curlsRejected++;
-                    lastRejectReason = "too fast: control the weight";
+                    TooFastCount++;
+                    lastRejectReason = $"too fast for {mass:0} kg: lift over ~{Mathf.Max(0.4f, 3f * arm.Lag):0.0} s, pause at the top";
                     Buzz(0.25f, 0.05f);
                     RepRejected?.Invoke(lastRejectReason);
                 }
-                realPeak = drawnPeak = 0f;
+                liftMinY = liftMaxY = rel.y;
+                drawnMaxY = drawnY;
             }
         }
 

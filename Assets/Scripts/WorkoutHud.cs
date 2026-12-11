@@ -32,7 +32,7 @@ public class WorkoutHud : MonoBehaviour
     StrokeBeat beat;
     PaceBoat pace;
     ParkourCounter counter;
-    Transform head, labelRoot;
+    Transform head, labelRoot, cardT;
     TextMeshPro label;
     StreamWriter log;
     float startTime, pickTime = -1f, heaviness = 1f;
@@ -44,6 +44,27 @@ public class WorkoutHud : MonoBehaviour
     public string StationText = "";   // set by LocomotionTechnique while a station task runs
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
+    public float FinalScore { get; private set; }
+    string scoreBreakdown = "";
+
+    // The run's combined score (11 Dec: "best should combine every aspect, I can just skip coins and have the lowest
+    // time"). Every part is visible on the end screen and the dashboard computes the same from the log:
+    //   coins x 10 | baskets x 25 | good curls x 0.6 x dumbbell kg, minus 2 per too-fast curl | rowing strokes x 1 |
+    //   intensity: 40 x calories per minute | time bonus: 600 - seconds (at the finish).
+    // Skipping 20 coins costs 200 points, which a run would have to be 200 s faster to win back.
+    public (float total, float coins, float baskets, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
+    {
+        float c = coins * 10f;
+        float b = shotsMade * 25f;
+        float cu = stone.CurlsCounted * 0.6f * stone.mass - 2f * stone.TooFastCount;
+        float s = row.Strokes;
+        float minutes = Mathf.Max(0.5f, (counter != null && counter.timeCounter > 0f ? counter.timeCounter : activeTime) / 60f);
+        float i = monitor != null ? 40f * monitor.Kcal / minutes : 0f;
+        float t = final ? Mathf.Max(0f, 600f - seconds) : 0f;
+        return (c + b + cu + s + i + t, c, b, cu, s, i, t);
+    }
+
+    public float ScoreSoFar => Score(false, 0f).total;
     int shotsMade, shotsTaken;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture; // dots as decimal points on any phone locale
@@ -85,6 +106,10 @@ public class WorkoutHud : MonoBehaviour
         {
             finished = true;
             Log("finish", counter.timeCounter);
+            var sc = Score(true, counter.timeCounter);
+            FinalScore = sc.total;
+            scoreBreakdown = $"coins {sc.coins:0} + baskets {sc.baskets:0} + curls {sc.curls:0} + rowing {sc.strokes:0} + intensity {sc.intensity:0} + time {sc.time:0}";
+            Log("score", sc.total, sc.time);
         }
 
         if (label == null || stoneHand == null) return;
@@ -92,6 +117,8 @@ public class WorkoutHud : MonoBehaviour
         Vector3 look = labelRoot.position - head.position;
         if (look.sqrMagnitude > 1e-4f) labelRoot.rotation = Quaternion.LookRotation(look, Vector3.up);
         label.text = finished ? SummaryText() : LiveText();
+        if (finished && cardT != null) cardT.localScale = new Vector3(0.46f, 0.26f, 1f); // the summary is taller
+        if (finished) label.rectTransform.sizeDelta = new Vector2(0.44f, 0.25f);
     }
 
     const string Key = "<color=#FFB347>";
@@ -151,9 +178,10 @@ public class WorkoutHud : MonoBehaviour
         float minutes = Mathf.Max(0.1f, activeTime / 60f);
         int onBeatPct = row.Strokes > 0 ? Mathf.RoundToInt(100f * row.OnBeatStrokes / row.Strokes) : 0;
         string ghostLine = ghost == null ? ""
-            : ghost.NewBest ? "\n<color=#7CFC9A>NEW BEST RUN: you're the ghost now!</color>"
-            : ghost.HasGhost ? $"\nbest run: {ghost.BestTime:0} s" : "";
-        return $"{Key}WORKOUT</color> ({stone.mass:0} kg)\n" +
+            : ghost.NewBest ? "\n<color=#7CFC9A>NEW BEST SCORE: you're the ghost now!</color>"
+            : ghost.HasGhost ? $"\nbest score on this course: {ghost.BestScore:0}" : "";
+        return $"{Key}SCORE {FinalScore:0}</color>\n<size=70%>{scoreBreakdown}</size>\n" +
+               $"{Key}WORKOUT</color> ({stone.mass:0} kg)\n" +
                $"{row.Strokes} rows, {stone.CurlsCounted} curls" +
                (monitor != null ? $", about {monitor.Kcal:0} kcal, {monitor.AverageWatts:0} W rowing" : "") + "\n" +
                $"{row.Strokes / minutes:0} strokes/min, {row.MetresRowed:0} m, moving {MovingPercent():0}%" +
@@ -203,7 +231,7 @@ public class WorkoutHud : MonoBehaviour
         label.rectTransform.sizeDelta = new Vector2(0.34f, 0.14f);
 
         // A dark card behind the text so it stays readable against the bright sky.
-        Transform card = GameObject.CreatePrimitive(PrimitiveType.Quad).transform;
+        Transform card = cardT = GameObject.CreatePrimitive(PrimitiveType.Quad).transform;
         Destroy(card.GetComponent<Collider>());
         card.name = "Card";
         card.SetParent(labelRoot, false);

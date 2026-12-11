@@ -229,7 +229,7 @@ public class LocomotionTechnique : MonoBehaviour
         // Race your own ghost: every run is recorded, the fastest finished one replays beside you.
         ghost = GetComponent<GhostRace>();
         if (ghost == null) ghost = gameObject.AddComponent<GhostRace>();
-        ghost.Init(parkourCounter, hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor);
+        // (initialised below, once the course is built: each course version has its own best run)
 
         // A rowing-machine style monitor: split per 500 m, strokes per minute, watts, kcal, ghost gap.
         monitor = GetComponent<RowingMonitor>();
@@ -275,6 +275,13 @@ public class LocomotionTechnique : MonoBehaviour
         river = GetComponent<River>();
         if (river == null) river = gameObject.AddComponent<River>();
         river.Build();
+
+        // The course version: runs are only compared with runs on the same course.
+        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}";
+        hud.Log("course:" + course, 0f);
+        ghost.course = course;
+        ghost.scoreProvider = () => hud.Score(true, parkourCounter != null ? parkourCounter.timeCounter : 0f).total;
+        ghost.Init(parkourCounter, hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor);
 
         // The sandbox's capsule (radius 0.5, height 1.7) is centred on the rig origin, which is the floor,
         // so half of it is underground and it only reaches 0.85 m: on foot it would miss the coins at 2 m.

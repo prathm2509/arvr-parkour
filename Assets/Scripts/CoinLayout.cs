@@ -48,6 +48,7 @@ public class CoinLayout : MonoBehaviour
     };
 
     readonly List<(Vector3 pad, Vector3 aim)> pads = new();
+    public int PadCount => pads.Count;
 
     // The nearest launch pad within `radius` of your feet, if any (LocomotionTechnique locks the launch to its arc).
     public bool TryGetPad(Vector3 feet, float radius, out Vector3 pad, out Vector3 aim)

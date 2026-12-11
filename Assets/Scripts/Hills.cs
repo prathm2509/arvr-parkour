@@ -25,6 +25,8 @@ public class Hills : MonoBehaviour
         (new Vector2(17.15f, 176.0f),  new Vector2(33.15f, 172.65f)),  // part 2: between the first two coin rows
     };
 
+    public int Count { get; private set; }
+
     public void Build()
     {
         if (!addHills) return;
@@ -58,6 +60,7 @@ public class Hills : MonoBehaviour
             hill.gameObject.AddComponent<MeshCollider>().sharedMesh = mesh;
             made++;
         }
+        Count = made;
         Debug.Log($"Hills: built {made} hills");
     }
 
