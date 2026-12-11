@@ -6,8 +6,10 @@ using UnityEngine;
 //      upper arm 0.186 x height, elbow to grip 0.20 x height.
 //   2. Shoulder: 25 cm below the eyes and 18 cm to the side of your dumbbell hand, following your head's heading
 //      (not its tilt, so looking down doesn't move your shoulders).
-//   3. Elbow: two-bone inverse kinematics. Given shoulder, hand and the two lengths, the elbow lies on a circle; the
-//      point nearest a "pole" below, behind and outside the shoulder is chosen (elbows hang down and back).
+//   3. Elbow: a strict-curl model. The upper arm hangs straight down from the shoulder (elbow pinned at your side),
+//      leaning forward only when you reach far ahead (rowing). Test 13: full two-bone IK absorbed every error in the
+//      estimated shoulder and arm lengths by swinging the upper arm, so the forearm stayed bent at ~90 degrees and the
+//      curl looked like a shoulder movement. With the elbow pinned, only the forearm rotates, as in a real curl.
 //   4. Your real elbow bend (flexion: 0 = straight arm) is the angle between upper arm and forearm.
 //   5. The DRAWN forearm bends less and later than yours: its angle chases gain x your angle with a lag (a critically
 //      damped spring). A heavier dumbbell (mass x felt weight x slope) means a lower gain and a longer lag.
@@ -95,16 +97,13 @@ public class ArmModel : MonoBehaviour
         float side = rightSide ? 1f : -1f;
         Shoulder = head.position + Vector3.down * 0.25f + right * (0.18f * side) - fwd * 0.05f;
 
-        // 3. Elbow by two-bone inverse kinematics, with a pole below, behind and outside the shoulder.
-        Vector3 toHand = hand.position - Shoulder;
-        float d = Mathf.Clamp(toHand.magnitude, Mathf.Abs(upperLen - foreLen) + 0.01f, upperLen + foreLen - 0.001f);
-        Vector3 n = toHand.sqrMagnitude > 1e-6f ? toHand.normalized : Vector3.down;
-        Vector3 pole = Shoulder + Vector3.down * 0.4f - fwd * 0.15f + right * (0.12f * side);
-        Vector3 p = pole - Shoulder; p -= n * Vector3.Dot(p, n);
-        p = p.sqrMagnitude > 1e-6f ? p.normalized : Vector3.Cross(n, right).normalized;
-        float along = (upperLen * upperLen - foreLen * foreLen + d * d) / (2f * d);
-        float radius = Mathf.Sqrt(Mathf.Max(0f, upperLen * upperLen - along * along));
-        Elbow = Shoulder + n * along + p * radius;
+        // 3. Elbow: hangs below the shoulder; the upper arm leans forward (up to ~30 degrees) only when the hand reaches
+        // more than 30 cm ahead of the shoulder, as when you reach forward to row.
+        float reach = Vector3.Dot(hand.position - Shoulder, fwd);
+        float lean = Mathf.Clamp(0.8f * (reach - 0.3f), 0f, 0.6f);
+        Vector3 upperDir = (Vector3.down + fwd * lean).normalized;
+        Elbow = Shoulder + upperDir * upperLen;
+        Vector3 p = fwd; // fallback "across" direction when the hand is straight below the elbow
 
         // 4. Real bend, in the arm's plane: u along the upper arm, w across it toward the forearm.
         Vector3 u = (Elbow - Shoulder).normalized;
