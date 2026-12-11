@@ -41,6 +41,8 @@ public class StoneRow : MonoBehaviour
     public float steerDegreesPerSecond = 45f;
     [Tooltip("Push multiplier for a pull that starts on the beat.")]
     public float onBeatBonus = 1.3f;
+    [Tooltip("Push multiplier when both hands pull together (the full two-handed row), so it beats a one-arm row.")]
+    public float twoHandBonus = 1.3f;
     [Tooltip("Push multiplier for a pull that starts much too early (rushing the beat with quick flicks).")]
     public float rushedPenalty = 0.5f;
     [Tooltip("A pull counts as rushed if it starts within this fraction of a beat after the previous pull.")]
@@ -189,7 +191,7 @@ public class StoneRow : MonoBehaviour
             if (pulling)
             {
                 Vector3 handVel = sum / n;
-                float mult = push * strokeMult;
+                float mult = push * strokeMult * (n >= 2 ? twoHandBonus : 1f);
                 pendingLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
                 strokeTravel += handVel.magnitude * dt;
             }

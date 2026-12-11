@@ -101,6 +101,9 @@ public class LocomotionTechnique : MonoBehaviour
     public float arcDrawHeight = 1.0f;
 
     [Header("Comfort")]
+    [Tooltip("Slingshot: pull back from the spot where you pressed the trigger (as in the one-controller tests), "
+           + "even with two controllers. Off: aim toward your other hand, which acts as the fork.")]
+    public bool slingFromPressPoint = true;
     public bool snapTurn = true;
     public float snapTurnAngle = 45f;
 
@@ -683,7 +686,7 @@ public class LocomotionTechnique : MonoBehaviour
         aiming = true;
         pullTimes.Clear();
         pullSamples.Clear();
-        forkIsAnchor = !IsTracked(forkCtrl);
+        forkIsAnchor = slingFromPressPoint || !IsTracked(forkCtrl);
         slingAnchorLocal = transform.InverseTransformPoint(stoneHand.position);
         // On (or near) a jump pad, the launch locks to the pad's arc: you slide onto the pad's centre and fly
         // along its arrows at 45 degrees, through its coins. Test 5: free launches went off at about 30 degrees
