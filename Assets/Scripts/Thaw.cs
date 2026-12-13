@@ -4,20 +4,20 @@ using UnityEngine;
 
 // Thaw (13 Dec 2026): the course starts in deep winter, and your effort melts it back into spring.
 //
-//   BODY HEAT: an ESTIMATE from your strokes and curls, not a measurement (the controllers can't sense heat).
-//              A stroke = 1 point (more for a long pull), a curl = 1 point per 5 kg of dumbbell. Points fade over a
-//              few seconds; heat 1 = about 40 points a minute kept up. Rolling downhill adds nothing.
-//   SPRING:    a circle of spring opens around you, 2.5 m wide when you rest and 14 m at full heat. Snow melts into
-//              the course's own colours, flowers open, birds sing. What melts stays melted (a green trail through
-//              the white valley); nothing ever freezes again, so resting is never punished.
-//   ICE:       rivers and coins are frozen. Ice melts only while you work (heat above iceHeat), and the melt reaches
-//              ahead of you, like an icebreaker. Arrive cold and the river is slush (more drag).
-//   COINS:     each sits frozen in a block of ice and can only be collected once it has thawed.
-//   LAUNCH:    a slingshot launch sends a wave of spring across the valley, bigger with a fuller power bar.
-//   FINISH:    a giant frozen tree blooms in proportion to the effort of your whole run; then A or X takes you up
-//              to look down at your trail (with a fade, and back again).
-//   STUDY:     meltGain sets how much the world melts per unit of effort (honest 1, generous 1.5, stingy 0.67),
-//              the world-sized cousin of the dumbbell's weight trick. It is logged.
+//   SPEED:     (14 Dec, the developer's rule) the world only melts where you ROW FAST: faster than meltSpeed (4 m/s)
+//              on land, waterMeltSpeed (2.4 m/s) in a river (water drag slows everyone), while you are rowing (a
+//              stroke in the last 2.5 s) or flying from the slingshot. Standing, curling, rowing slowly or rolling
+//              downhill without rowing melts nothing, and the ground you crossed slowly stays frozen.
+//   SPRING:    while you're fast, a strip of spring opens around you: 4 m to each side at the threshold, 12 m at top
+//              speed. Snow melts into the course's own colours, flowers open, birds sing. What melts stays melted
+//              (your fast stretches become a green trail through the white valley).
+//   ICE:       rivers and coins melt the same way, and the melt reaches ahead of you, like an icebreaker. Unmelted
+//              river ice is slush (more drag).
+//   COINS:     each sits frozen in a block of ice and can only be collected once it has thawed: row fast into them.
+//   FINISH:    a giant frozen tree blooms in proportion to the effort of your whole run (a body-heat ESTIMATE from
+//              strokes and curls: a stroke = 1 point, a curl = 1 per 5 kg); then A or X takes you up to look down at
+//              your trail (with a fade, and back again).
+//   STUDY:     meltGain scales how wide the world melts for the same speed (honest 1, generous 1.5, stingy 0.67). Logged.
 //
 // How it works: one top-down "melt map" texture over the course (red = snow melted, green = ice melted). The
 // scenery gets a winter shader that reads it (Resources/Thaw). Only the scenery groups (Environment/terrain,
@@ -37,16 +37,18 @@ public class Thaw : MonoBehaviour
     [Tooltip("How long heat lingers after you stop (s).")]
     public float heatSeconds = 6f;
 
-    [Header("Melting")]
-    public float restRadius = 2.5f;
-    public float fullRadius = 14f;
-    [Tooltip("Heat (0-1) needed before ice (rivers, coins) melts.")]
-    public float iceHeat = 0.25f;
+    [Header("Melting (only where you row fast)")]
+    [Tooltip("Rowing speed (m/s) needed to melt anything on land. Top speed is 6.5 m/s.")]
+    public float meltSpeed = 4f;
+    [Tooltip("Rowing speed (m/s) needed in a river, where water drag slows everyone.")]
+    public float waterMeltSpeed = 2.4f;
+    [Tooltip("Seconds after your last stroke that still count as rowing (so coasting downhill doesn't melt).")]
+    public float rowingWindow = 2.5f;
+    [Tooltip("Melt half-width (m) at the threshold speed and at top speed.")]
+    public float minRadius = 4f;
+    public float fullRadius = 12f;
     [Tooltip("River drag on unmelted ice (slush), as a multiple of open-water drag.")]
-    public float slushDrag = 2.2f;
-    [Tooltip("Spring wave from a slingshot launch: speed (m/s) and its radius with a full power bar (m).")]
-    public float waveSpeed = 16f;
-    public float waveRadius = 50f;
+    public float slushDrag = 1.5f;
     [Tooltip("Effort points over a whole run for the finish tree to bloom fully (about 120 strokes and 30 heavy curls).")]
     public float bloomEffort = 160f;
     [Tooltip("How much snow lies on roads (0-1), so the road stays visible.")]
@@ -62,6 +64,8 @@ public class Thaw : MonoBehaviour
     [Header("Debug (read only)")]
     [SerializeField] float heat;
     [SerializeField] float radius;
+    [SerializeField] float speed;
+    [SerializeField] bool fast;
     [SerializeField] float meltedPercent;
     [SerializeField] float runEffort;
 
@@ -91,13 +95,12 @@ public class Thaw : MonoBehaviour
     bool dirty;
     float nextUpload, nextLog, nextCrack, nextClink, nextFrozenHint;
 
-    // heat and travel
+    // heat (for the finish tree and the log), speed and travel
     float heatStore;
+    bool flying, inWater;
     Vector3 lastFeet, travel = Vector3.forward;
     bool hasLast;
 
-    struct Wave { public Vector3 c; public float r, max, hold; }
-    readonly List<Wave> waves = new();
 
     class FrozenCoin
     {
@@ -196,7 +199,7 @@ public class Thaw : MonoBehaviour
 
         Shader.SetGlobalFloat("_ThawWinter", 1f);
         hud.Log("thaw_gain", meltGain);
-        hud.Flash("WINTER: your body heat melts the valley. Row and curl to warm it.", 6f);
+        hud.Flash($"WINTER: row faster than {meltSpeed:0} m/s and the valley melts where you go. Slow ground stays frozen.", 6f);
         Debug.Log($"Thaw: winter on, {converted} materials, {coins.Count} frozen coins, {planted} flowers, " +
                   $"map {rectSize:0} m ({cell:0.00} m per pixel), melt gain {meltGain}");
     }
@@ -405,12 +408,18 @@ public class Thaw : MonoBehaviour
         float dt = Mathf.Min(Time.deltaTime, 0.05f);
         Vector3 feet = new(head.position.x, rig.position.y, head.position.z);
 
-        // Heat: effort points fade over heatSeconds; heat 1 = fullEffortPerMinute kept up.
+        // Heat (only for the finish tree and the log now): effort points fade over heatSeconds.
         heatStore *= Mathf.Exp(-dt / heatSeconds);
         float full = fullEffortPerMinute / 60f * heatSeconds;
-        heat = Mathf.Clamp01(heatStore / full * meltGain);
-        float targetRadius = Mathf.Lerp(restRadius, fullRadius, heat);
-        radius = radius <= 0f ? targetRadius : Mathf.Lerp(radius, targetRadius, 1f - Mathf.Exp(-dt / 0.6f));
+        heat = Mathf.Clamp01(heatStore / full);
+
+        // Melting needs speed: rowing (or a slingshot flight) faster than the threshold. The faster, the wider.
+        float need = inWater ? waterMeltSpeed : meltSpeed;
+        bool rowing = flying || (row != null && Time.time - row.LastStrokeTime < rowingWindow);
+        fast = rowing && speed >= need;
+        float over = Mathf.InverseLerp(need, need + 2.5f, speed);
+        float targetRadius = fast ? Mathf.Lerp(minRadius, fullRadius, over) * meltGain : 0f;
+        radius = fast ? (radius <= 0f ? targetRadius : Mathf.Lerp(radius, targetRadius, 1f - Mathf.Exp(-dt / 0.4f))) : 0f;
 
         // Direction of travel (for the icebreaker): where you're moving, or where you face when standing.
         if (hasLast)
@@ -423,32 +432,18 @@ public class Thaw : MonoBehaviour
         lastFeet = feet;
         hasLast = true;
 
-        // Snow melts around you whatever your heat; ice only while you're working, and ahead of you too.
-        if (!OverlookActive)
+        // Only while fast: snow and ice melt around you, and ahead of you (the icebreaker).
+        if (fast && !OverlookActive)
         {
-            Paint(feet, radius, dt * 1.4f, true, false);
-            if (heat >= iceHeat)
+            Vector3 ahead = feet + travel * (3f + 6f * over);
+            float before = Sample(iceMelt, ahead);
+            Paint(feet, radius, dt * 1.6f, true, true);
+            Paint(ahead, (2f + 4f * over) * meltGain, dt * 1.6f, true, true);
+            if (before < 0.5f && Sample(iceMelt, ahead) >= 0.5f && river != null && river.InRiver(ahead) && Time.time > nextCrack)
             {
-                Vector3 ahead = feet + travel * (3f + 9f * heat);
-                float before = Sample(iceMelt, ahead);
-                Paint(feet, radius * 0.9f, dt * 1.2f * heat, false, true);
-                Paint(ahead, 2f + 5f * heat, dt * 1.2f * heat, true, true);
-                if (before < 0.5f && Sample(iceMelt, ahead) >= 0.5f && river != null && river.InRiver(ahead) && Time.time > nextCrack)
-                {
-                    sfx.PlayOneShot(crackClip, 0.45f + 0.5f * heat);
-                    nextCrack = Time.time + 0.35f;
-                }
+                sfx.PlayOneShot(crackClip, 0.5f + 0.5f * over);
+                nextCrack = Time.time + 0.35f;
             }
-        }
-
-        for (int w = waves.Count - 1; w >= 0; w--)
-        {
-            Wave wave = waves[w];
-            wave.r = Mathf.Min(wave.max, wave.r + waveSpeed * dt);
-            Paint(wave.c, wave.r, dt * 4f, true, true, 0.85f);
-            if (wave.r >= wave.max) wave.hold += dt;
-            if (wave.hold > 0.6f) { waves.RemoveAt(w); continue; }
-            waves[w] = wave;
         }
 
         UpdateCoins(dt);
@@ -471,8 +466,16 @@ public class Thaw : MonoBehaviour
         if (Time.time >= nextLog)
         {
             nextLog = Time.time + 5f;
-            hud.Log("thaw", heat, meltedPercent);
+            hud.Log("thaw", speed, meltedPercent); // your speed now (m/s) and the share of the course thawed
         }
+    }
+
+    // LocomotionTechnique tells it every frame how fast you're going (rowing glide, or the flight's horizontal speed).
+    public void Motion(float metresPerSecond, bool inFlight, bool onWater)
+    {
+        speed = metresPerSecond;
+        flying = inFlight;
+        inWater = onWater;
     }
 
     void AddEffort(float points)
@@ -533,7 +536,6 @@ public class Thaw : MonoBehaviour
         return a[z * N + x];
     }
 
-    void StartWave(Vector3 centre, float maxRadius) => waves.Add(new Wave { c = centre, r = 0f, max = maxRadius });
 
     // ------------------------------------------------------------------ coins and rivers (asked by LocomotionTechnique)
 
@@ -549,7 +551,7 @@ public class Thaw : MonoBehaviour
         }
         if (Time.time > nextFrozenHint)
         {
-            hud.Flash("FROZEN COIN: work harder to thaw the coins ahead", 2.5f);
+            hud.Flash($"FROZEN COIN: row faster than {meltSpeed:0} m/s to thaw the coins ahead", 2.5f);
             nextFrozenHint = Time.time + 6f;
         }
         hud.Log("coin_frozen", heat);
@@ -594,16 +596,14 @@ public class Thaw : MonoBehaviour
 
     // ------------------------------------------------------------------ launches and the finish
 
-    // fullness: how much of a full set's power the launch used (0-1).
+    // fullness: how much of a full set's power the launch used (0-1). Since 14 Dec a launch no longer melts an area by
+    // itself (melting only happens where you're fast); the flight is fast, so it melts along its own path. A chord
+    // still marks a full-power launch.
     public void OnLaunch(Vector3 feet, float fullness)
     {
         if (!Active) return;
         fullness = Mathf.Clamp01(fullness);
-        if (fullness < 0.15f) return;
-        float r = Mathf.Lerp(15f, waveRadius, fullness);
-        StartWave(feet, r);
-        sfx.PlayOneShot(swellClip, 0.35f + 0.5f * fullness);
-        hud.Log("thaw_wave", r);
+        if (fullness >= 0.15f) sfx.PlayOneShot(swellClip, 0.25f + 0.4f * fullness);
     }
 
     public void OnFinish()
@@ -611,8 +611,7 @@ public class Thaw : MonoBehaviour
         if (!Active || finished) return;
         finished = true;
         finishTime = Time.time;
-        bloomTarget = Mathf.Clamp01(runEffort / bloomEffort);
-        if (tree != null) StartWave(treeBase, 40f);
+        bloomTarget = Mathf.Clamp01(runEffort / bloomEffort); // the tree blooms; the ground around it stays as you left it
         sfx.PlayOneShot(swellClip, 0.8f);
         hud.Flash($"YOUR WARMTH: the tree is {bloomTarget * 100f:0}% in bloom", 6f);
         hud.Log("thaw_finish", bloomTarget * 100f, meltedPercent);

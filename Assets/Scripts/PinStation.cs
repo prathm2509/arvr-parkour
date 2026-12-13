@@ -3,27 +3,27 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // Station task: lock the T's corners (13 Dec 2026). The developer's version of the November pitch's "Past-Self Pivot",
-// with locks on the T's own corner points instead of ghost copies of your hand. 3 trials, each in three locks:
-//   1. TIP:      carry the opaque T (grip) until its bottom tip sits on the see-through target's tip, then pull a
-//                TRIGGER. The tip locks: from now on the T can only swivel around it.
+// with locks on the T's own corner points instead of ghost copies of your hand. 3 trials, each exactly three locks,
+// and nothing else (14 Dec: no separate lock at the end). A corner can only be locked while it is within
+// vertexThreshold of its own spot on the see-through target (the developer's rule: a threshold per corner); its spot
+// shows a dot that turns from yellow to green when it's close enough.
+//   1. TIP:      carry the opaque T (grip) until its bottom tip sits on the target's tip, pull a TRIGGER. The tip
+//                locks: from now on the T can only swivel around it.
 //   2. BAR END:  grab the T and move your hand: the T swivels around the locked tip. Bring a bar end onto one of the
 //                target's bar ends, TRIGGER. Two locks make a hinge: the T can only swing like a door.
-//   3. LAST END: swing the last end into place, TRIGGER. This final lock only works once the T's TOTAL error (the
-//                mean distance of its three corners from the target's, not each corner on its own) is under
-//                lockThreshold, like the lock-and-key threshold; the target turns green when it is. Then the trial
-//                ends and the error is measured.
+//   3. LAST END: swing the last end onto its spot, TRIGGER. That's the trial; the error is measured.
 // A locked T is steered by your hand's position only (no wrist twist), and a lever far from the lock gives fine
-// control. The first two locks go exactly where you put them, so if they were sloppy the final lock can't be reached:
-// touch UNDO (a red button beside the target) to take back the last lock. X (or A) skips the station.
+// control. Locks stay exactly where the corner was (no snapping), so small misses add up in the error. If an early lock
+// makes a later corner unreachable, touch UNDO (the red button beside the target). X (or A) skips the station.
 // Error: position = mean distance of the three corner pairs; rotation = the angle left between the two Ts. Both allow
 // for the T's half-turn symmetry about its stem (the bar ends may match either way round).
-// LocomotionTechnique adds this component and drives it (stationTask = VertexLock).
+// LocomotionTechnique adds this component and drives it (stationKind = VertexLock).
 public class PinStation : MonoBehaviour
 {
     public int trials = 3;
-    [Tooltip("The final lock needs the T's total error (mean distance of the three corners, m) under this. Also the score's " +
-             "accuracy scale (as in lock and key: lenient on purpose).")]
-    public float lockThreshold = 0.06f;
+    [Tooltip("A corner can only be locked within this distance (m) of its spot on the target. Also the score's accuracy " +
+             "scale (lenient on purpose, as in lock and key).")]
+    public float vertexThreshold = 0.06f;
     public float grabRadius = 0.15f;
     [Tooltip("How close (m) a hand must come to touch UNDO.")]
     public float undoRadius = 0.07f;
@@ -40,7 +40,7 @@ public class PinStation : MonoBehaviour
     // The T's corners in its own coordinates: the two bar ends and the stem's bottom tip (as in LockKeyStation).
     static readonly Vector3[] Corner = { new(-0.2f, 0.3f, 0f), new(0.2f, 0.3f, 0f), new(0f, -0.15f, 0f) };
     const int Tip = 2;
-    static readonly Color Red = new(1f, 0.25f, 0.2f), Yellow = new(1f, 0.85f, 0.2f), Green = new(0.25f, 1f, 0.35f);
+    static readonly Color Green = new(0.25f, 1f, 0.35f);
     static readonly Color LockColour = new(1f, 0.6f, 0.1f), HintColour = new(1f, 0.95f, 0.3f, 0.85f);
 
     Transform rig, head, left, right;
@@ -50,8 +50,6 @@ public class PinStation : MonoBehaviour
     readonly List<Transform> hintsOnTarget = new();
     readonly List<Transform> lockMarks = new();
     LineRenderer hinge;
-    Renderer[] tgtRenderers;
-    Color[] tgtBase;
     readonly List<MyGrab> grabs = new();
     float beganAt, trialStart, nextAt = -1f, nextUndo, refusedUntil = -1f;
     string refusedText = "";
@@ -130,15 +128,14 @@ public class PinStation : MonoBehaviour
         if (TriggerPressed()) LockNext();
         if (done) return false;
         UpdateUndo();
-        float err = PositionError();
-        TintTarget(err);
-        UpdateHints();
-        string now = $"(now {err * 100f:0} cm off)";
+        (int corner, int target, float dist) = NextPair();
+        bool ok = dist <= vertexThreshold;
+        UpdateHints(corner, target, ok);
+        string name = step == 0 ? "TIP" : step == 1 ? "a BAR END" : "the LAST END";
+        string how = step == 0 ? "carry the T" : step == 1 ? "swivel it (grab far from the lock)" : "swing it like a door";
         if (Time.time < refusedUntil) Status = refusedText;
-        else Status = step == 0 ? $"trial {Taken + 1} of {trials}: put the T's TIP (yellow) on the target's tip, pull a TRIGGER to lock it {now}"
-               : step == 1 ? $"lock 2 of 3: grab the T far from the lock, swivel a BAR END onto the target's bar end, TRIGGER {now}"
-               : err < lockThreshold ? $"lock 3 of 3: GREEN, pull a TRIGGER to lock {now}"
-               : $"lock 3 of 3: swing it like a door until the target turns green (under {lockThreshold * 100f:0} cm), TRIGGER {now}";
+        else Status = ok ? $"trial {Taken + 1} of {trials}, lock {step + 1} of 3: GREEN, pull a TRIGGER to lock {name} ({dist * 100f:0} cm)"
+                         : $"trial {Taken + 1} of {trials}, lock {step + 1} of 3: {how}, bring {name} onto its dot ({dist * 100f:0} cm away, lock under {vertexThreshold * 100f:0})";
         return false;
     }
 
@@ -163,9 +160,6 @@ public class PinStation : MonoBehaviour
         tgtT.SetParent(root, true);
         objT.SetParent(root, true);
         foreach (Rigidbody rb in objT.GetComponentsInChildren<Rigidbody>()) rb.isKinematic = true; // stays where you leave it
-        tgtRenderers = tgtT.GetComponentsInChildren<Renderer>();
-        tgtBase = new Color[tgtRenderers.Length];
-        for (int i = 0; i < tgtRenderers.Length; i++) tgtBase[i] = tgtRenderers[i].material.color;
 
         hintOnT = Dot(root, HintColour, 0.035f);
         for (int i = 0; i < 3; i++) hintsOnTarget.Add(Dot(root, HintColour, 0.03f));
@@ -186,50 +180,63 @@ public class PinStation : MonoBehaviour
 
     // ------------------------------------------------------------------ locking
 
+    // The corner to lock next, the target corner it belongs on, and how far apart they are now.
+    // Step 0: the tip. Step 1: whichever bar end is nearest one of the target's bar ends. Step 2: the other pair.
+    (int corner, int target, float dist) NextPair()
+    {
+        if (step == 0) return (Tip, Tip, CornerDistance(Tip, Tip));
+        if (step == 2) return (1 - secondCorner, 1 - secondTarget, CornerDistance(1 - secondCorner, 1 - secondTarget));
+        (int c, int t, float d) best = (0, 0, float.MaxValue);
+        for (int c = 0; c < 2; c++)
+            for (int t = 0; t < 2; t++)
+            {
+                float d = CornerDistance(c, t);
+                if (d < best.d) best = (c, t, d);
+            }
+        return best;
+    }
+
+    float CornerDistance(int corner, int target) =>
+        Vector3.Distance(objT.TransformPoint(Corner[corner]), tgtT.TransformPoint(Corner[target]));
+
+    // A trigger locks the next corner, but only while it is within vertexThreshold of its spot.
     void LockNext()
     {
+        (int corner, int target, float dist) = NextPair();
+        if (dist > vertexThreshold)
+        {
+            refusedText = $"not locked: {dist * 100f:0} cm from its dot, needs under {vertexThreshold * 100f:0} cm" +
+                          (step > 0 ? " (touch UNDO if it can't get closer)" : "");
+            refusedUntil = Time.time + 2f;
+            Buzz(0.25f, 0.04f);
+            return;
+        }
+        Vector3 at = objT.TransformPoint(Corner[corner]); // locked where it is: no snapping
+        lockMarks.Add(LockMark(at));
         if (step == 0)
         {
-            p1 = objT.TransformPoint(Corner[Tip]);
-            lockMarks.Add(LockMark(p1));
+            p1 = at;
             step = 1;
-            Buzz(0.7f, 0.08f);
         }
         else if (step == 1)
         {
-            // The bar end that is closer to one of the target's bar ends gets locked, onto that one.
-            float best = float.MaxValue;
-            for (int c = 0; c < 2; c++)
-                for (int t = 0; t < 2; t++)
-                {
-                    float d = Vector3.Distance(objT.TransformPoint(Corner[c]), tgtT.TransformPoint(Corner[t]));
-                    if (d < best) { best = d; secondCorner = c; secondTarget = t; }
-                }
-            p2 = objT.TransformPoint(Corner[secondCorner]);
-            lockMarks.Add(LockMark(p2));
+            secondCorner = corner;
+            secondTarget = target;
+            p2 = at;
             hinge.enabled = true;
             Vector3 axis = (p2 - p1).normalized;
             hinge.SetPosition(0, p1 - axis * 0.06f);
             hinge.SetPosition(1, p2 + axis * 0.06f);
             step = 2;
-            Buzz(0.7f, 0.08f);
         }
         else
         {
-            // The final lock needs the whole T under the threshold (its total error, not each corner).
-            float err = PositionError();
-            if (err >= lockThreshold)
-            {
-                refusedText = $"not locked: {err * 100f:0} cm off, needs under {lockThreshold * 100f:0} cm. Swing closer, or touch UNDO to redo a lock";
-                refusedUntil = Time.time + 2.5f;
-                Buzz(0.25f, 0.04f);
-                return;
-            }
-            lockMarks.Add(LockMark(objT.TransformPoint(Corner[1 - secondCorner])));
             Buzz(1f, 0.2f);
             CompleteTrial();
             return;
         }
+        refusedUntil = -1f;
+        Buzz(0.7f, 0.08f);
         RestartGrab(); // the T now moves in a new way: measure the hand from here
     }
 
@@ -255,7 +262,6 @@ public class PinStation : MonoBehaviour
         Locked++;
         SumError += pos;
         SumTime += seconds;
-        TintTarget(pos);
         TrialDone?.Invoke(Taken, true, pos, seconds);
         hintOnT.gameObject.SetActive(false);
         foreach (Transform h in hintsOnTarget) h.gameObject.SetActive(false);
@@ -369,29 +375,22 @@ public class PinStation : MonoBehaviour
         return Mathf.Min(a, b);
     }
 
-    void TintTarget(float error)
-    {
-        float k = Mathf.Clamp01((error - lockThreshold) / (4f * lockThreshold)); // 0 = good, 1 = far off
-        Color c = error < lockThreshold ? Green : Color.Lerp(Yellow, Red, k);
-        for (int i = 0; i < tgtRenderers.Length; i++)
-            if (tgtRenderers[i] != null) tgtRenderers[i].material.color = new Color(c.r, c.g, c.b, tgtBase[i].a);
-    }
-
     // ------------------------------------------------------------------ hints, locks and the undo button
 
-    // A yellow dot on the T's next corner to lock, and on the target's matching corner(s).
-    void UpdateHints()
+    // A dot on the T's next corner and one on its spot on the target: yellow while too far, green when it can lock.
+    void UpdateHints(int corner, int target, bool ok)
     {
-        int next = step == 0 ? Tip : -1;
-        if (step == 2) next = 1 - secondCorner;
-        hintOnT.gameObject.SetActive(next >= 0);
-        if (next >= 0) hintOnT.position = objT.TransformPoint(Corner[next]);
-
+        Color c = ok ? new Color(Green.r, Green.g, Green.b, 0.9f) : HintColour;
+        hintOnT.gameObject.SetActive(true);
+        hintOnT.position = objT.TransformPoint(Corner[corner]);
+        hintOnT.GetComponent<Renderer>().material.color = c;
         for (int t = 0; t < 3; t++)
         {
-            bool show = step == 0 ? t == Tip : step == 1 ? t != Tip : t == 1 - secondTarget;
+            bool show = t == target;
             hintsOnTarget[t].gameObject.SetActive(show);
-            if (show) hintsOnTarget[t].position = tgtT.TransformPoint(Corner[t]);
+            if (!show) continue;
+            hintsOnTarget[t].position = tgtT.TransformPoint(Corner[t]);
+            hintsOnTarget[t].GetComponent<Renderer>().material.color = c;
         }
     }
 
