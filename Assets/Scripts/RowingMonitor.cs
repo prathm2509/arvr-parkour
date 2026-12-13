@@ -95,8 +95,8 @@ public class RowingMonitor : MonoBehaviour
             float g = ghost.GapSeconds;
             ghostLine = g > 0f ? $"ghost: <color=#FF6B6B>{g:0.0} s behind</color>" : $"ghost: <color=#7CFC9A>{-g:0.0} s ahead</color>";
         }
-        else ghostLine = ghost.HasGhost ? $"ghost: best {ghost.BestScore:0} pts" : "first finished run becomes your ghost";
-        ghostLine = $"score {hud.ScoreSoFar:0}   " + ghostLine; // the time bonus is added at the finish
+        else ghostLine = ghost.HasGhost ? $"ghost: best {ghost.BestScore:0}/100" : "first finished run becomes your ghost";
+        ghostLine = $"score so far {hud.ScoreSoFar:0}   " + ghostLine; // the time part is added at the finish
         return $"<size=170%><b>{split}</b></size><size=75%> /500m</size>    " +
                $"<size=170%><b>{row.StrokesPerMinute:0}</b></size><size=75%> spm</size>\n" +
                $"<size=130%>{watts:0}</size><size=75%> W</size>    {row.MetresRowed:0} m    {kcal:0} kcal\n" +

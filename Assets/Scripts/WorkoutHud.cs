@@ -46,25 +46,50 @@ public class WorkoutHud : MonoBehaviour
     public GhostRace ghost;
     public float FinalScore { get; private set; }
     public string StationTitle = "LOCK AND KEY";   // set by LocomotionTechnique
-    float lockBonus;                               // accuracy points from lock-and-key trials
+    public int stationTrialsExpected = 9;          // set by LocomotionTechnique: 3 stations x trials (0 = no station part)
+    float stationPoints;                           // 0-1 per trial: a lock 0.5 + up to 0.5 for accuracy; a basket 1
+    int coinsOnCourse = 69;                        // counted from the course at the start
     string scoreBreakdown = "";
 
-    // The run's combined score (11 Dec: "best should combine every aspect, I can just skip coins and have the lowest
-    // time"). Every part is visible on the end screen and the dashboard computes the same from the log:
-    //   coins x 10 | baskets x 25 | good curls x 0.6 x dumbbell kg, minus 2 per too-fast curl | rowing strokes x 1 |
-    //   intensity: 40 x calories per minute | time bonus: 600 - seconds (at the finish).
-    // Skipping 20 coins costs 200 points, which a run would have to be 200 s faster to win back.
-    public (float total, float coins, float baskets, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
+    [Header("Score: each part is a % of its target (capped), the score is their average")]
+    [Tooltip("Target course time (s): the time part is 100 x target / your time. Chosen by the developer, 13 Dec.")]
+    public float targetSeconds = 240f;
+    [Tooltip("Good curls with a 10 kg dumbbell for 100% (5 kg needs twice as many, 2 kg five times).")]
+    public float targetCurls10kg = 30f;
+    [Tooltip("Rowing strokes for 100%.")]
+    public float targetStrokes = 120f;
+    [Tooltip("Calories per minute for 100%: rowing the whole run (MET 4.8 x 3.5 x 70 kg / 200).")]
+    public float targetKcalPerMinute = 5.9f;
+    [Tooltip("No part counts for more than this: beating a target helps, but can't dominate the score.")]
+    public float partCap = 110f;
+
+    // The run's score (version 18, 13 Dec). Until then it was a sum of points (coins x 10, baskets x 25, curls,
+    // strokes, 40 x kcal/min, 600 - seconds), in which coins made up a third and rowing, the main exercise, a twentieth.
+    // The developer: "taking every aspect into average", and the time measured against a fixed target, not the best
+    // run (a moving best would change old scores and leave a first run nothing to compare with). Now:
+    //   coins     % of the coins on the course
+    //   station   % of the expected trials: a lock = 50% + up to 50% for accuracy (0 at the 6 cm threshold);
+    //             a basket = 100%; skipped trials = 0
+    //   curls     % of 30 good curls at 10 kg (curls x kg / 10); a too-fast curl takes off a third of a good one
+    //   rowing    % of 120 strokes
+    //   intensity % of 5.9 kcal per minute (rowing the whole run)
+    //   time      100 x 240 s / your time (at the finish; 0 before)
+    // Each part is capped at 110, and the score is their average: 100 = every target met.
+    // Tools/dashboard.py computes the same from the log.
+    public (float total, float coins, float station, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
     {
-        float c = coins * 10f;
-        float b = shotsMade * 25f + lockBonus; // baskets or locks x 25, plus up to 25 per lock for accuracy
-        float cu = stone.CurlsCounted * 0.6f * stone.mass - 2f * stone.TooFastCount;
-        float s = row.Strokes;
+        float c = Pct(coins, coinsOnCourse);
+        float st = Pct(stationPoints, stationTrialsExpected);
+        float cu = Pct(stone.CurlsCounted * stone.mass / 10f - stone.TooFastCount / 3f, targetCurls10kg);
+        float s = Pct(row.Strokes, targetStrokes);
         float minutes = Mathf.Max(0.5f, (counter != null && counter.timeCounter > 0f ? counter.timeCounter : activeTime) / 60f);
-        float i = monitor != null ? 40f * monitor.Kcal / minutes : 0f;
-        float t = final ? Mathf.Max(0f, 600f - seconds) : 0f;
-        return (c + b + cu + s + i + t, c, b, cu, s, i, t);
+        float i = monitor != null ? Pct(monitor.Kcal / minutes, targetKcalPerMinute) : 0f;
+        float t = final && seconds > 1f ? Pct(targetSeconds, seconds) : 0f;
+        int parts = stationTrialsExpected > 0 ? 6 : 5;
+        return ((c + st + cu + s + i + t) / parts, c, st, cu, s, i, t);
     }
+
+    float Pct(float value, float target) => target > 0f ? Mathf.Clamp(100f * value / target, 0f, partCap) : 0f;
 
     public float ScoreSoFar => Score(false, 0f).total;
     int shotsMade, shotsTaken;
@@ -88,6 +113,16 @@ public class WorkoutHud : MonoBehaviour
 
         if (showLabel) MakeLabel();
         if (writeLog) OpenLog();
+
+        // The coins on the course, for the coin part of the score (69 in the course as shipped).
+        int n = 0;
+        if (counter != null)
+            foreach (GameObject set in new[] { counter.firstCoins, counter.secondCoins, counter.finalCoins })
+                if (set != null)
+                    foreach (Transform t in set.GetComponentsInChildren<Transform>(true))
+                        if (t.CompareTag("coin")) n++;
+        if (n > 0) coinsOnCourse = n;
+        Log("scoring:avg6", targetSeconds, coinsOnCourse); // which score formula this run uses (the dashboard reads it)
     }
 
     // Called by LocomotionTechnique once per frame.
@@ -110,8 +145,12 @@ public class WorkoutHud : MonoBehaviour
             Log("finish", counter.timeCounter);
             var sc = Score(true, counter.timeCounter);
             FinalScore = sc.total;
-            scoreBreakdown = $"coins {sc.coins:0} + station {sc.baskets:0} + curls {sc.curls:0} + rowing {sc.strokes:0} + intensity {sc.intensity:0} + time {sc.time:0}";
+            scoreBreakdown = $"average of: coins {sc.coins:0}, station {sc.station:0}, curls {sc.curls:0},\n" +
+                             $"rowing {sc.strokes:0}, intensity {sc.intensity:0}, time {sc.time:0} (all out of 100)";
             Log("score", sc.total, sc.time);
+            Log("score_parts", sc.coins, sc.station);
+            Log("score_parts2", sc.curls, sc.strokes);
+            Log("score_parts3", sc.intensity, sc.time);
         }
 
         if (label == null || stoneHand == null) return;
@@ -182,7 +221,7 @@ public class WorkoutHud : MonoBehaviour
         string ghostLine = ghost == null ? ""
             : ghost.NewBest ? "\n<color=#7CFC9A>NEW BEST SCORE: you're the ghost now!</color>"
             : ghost.HasGhost ? $"\nbest score on this course: {ghost.BestScore:0}" : "";
-        return $"{Key}SCORE {FinalScore:0}</color>\n<size=70%>{scoreBreakdown}</size>\n" +
+        return $"{Key}SCORE {FinalScore:0}</color> <size=70%>of 100</size>\n<size=60%>{scoreBreakdown}</size>\n" +
                $"{Key}WORKOUT</color> ({stone.mass:0} kg)\n" +
                $"{row.Strokes} rows, {stone.CurlsCounted} curls" +
                (monitor != null ? $", about {monitor.Kcal:0} kcal, {monitor.AverageWatts:0} W rowing" : "") + "\n" +
@@ -192,19 +231,19 @@ public class WorkoutHud : MonoBehaviour
                ghostLine;
     }
 
-    // A lock-and-key trial: 25 points per lock (via shotsMade) plus up to 25 for accuracy (error under the threshold).
+    // A lock-and-key trial: half a trial's credit for the lock, plus up to half for accuracy (0 at the threshold).
     public void OnLockTrial(int trial, float errorMetres, float seconds, float threshold)
     {
         shotsTaken++;
         shotsMade++;
-        lockBonus += 25f * Mathf.Clamp01(1f - errorMetres / Mathf.Max(0.001f, threshold));
+        stationPoints += 0.5f + 0.5f * Mathf.Clamp01(1f - errorMetres / Mathf.Max(0.001f, threshold));
         Log("lock", errorMetres, seconds);
     }
 
     public void OnShot(int shot, bool made, float errorMetres, float seconds)
     {
         shotsTaken++;
-        if (made) shotsMade++;
+        if (made) { shotsMade++; stationPoints += 1f; }
         Log(made ? "shot_made" : "shot_missed", errorMetres, seconds);
     }
 

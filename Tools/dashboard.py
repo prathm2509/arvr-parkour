@@ -27,6 +27,14 @@ ADB = r"C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Data\PlaybackEngine
 HEADSET_DIR = "/sdcard/Android/data/com.DefaultCompany.VRParkour/files"
 MODES = {0: "off", 1: "lighter as you tire", 2: "heavier as you tire"}
 
+# Score targets, the same as WorkoutHud's (each part = % of its target, capped; the score is their average).
+COINS_ON_COURSE = 69        # older logs; newer ones log the count the game found
+TARGET_SECONDS = 240.0      # chosen by the developer, 13 Dec
+TARGET_CURLS_10KG = 30.0    # good curls with 10 kg (curls x kg / 10)
+TARGET_STROKES = 120.0
+TARGET_KCAL_PER_MIN = 5.9   # rowing the whole run
+PART_CAP = 110.0
+
 
 # ---------------------------------------------------------------- copying logs off the headset
 
@@ -98,24 +106,41 @@ def read_workout(path):
     watts = [num(r["value"]) for r in ticks if num(r["value"]) > 5]
     locks = ev("lock")  # lock-and-key trials (13 Dec): value = alignment error (m)
     made, missed = len(ev("shot_made")) + len(locks), len(ev("shot_missed"))
-    lock_bonus = sum(25 * max(0.0, min(1.0, 1 - num(r["value"]) / 0.06)) for r in locks)
     modes = ev("fatigue_mode")
     picks = ev("pick")
     course = next((r["event"].split(":", 1)[1] for r in rows if r["event"].startswith("course:")), None) or course_by_date(stamp_of(path))
-    # The combined score, as in the game (WorkoutHud.Score): coins x 10, baskets x 25, good curls x 0.6 x kg minus
-    # 2 per too-fast curl, strokes x 1, 40 x kcal per minute, time bonus 600 - seconds.
+    # The score, as in the game (WorkoutHud.Score, version 18, 13 Dec): each part is a % of its target, capped at
+    # 110, and the score is their average (100 = every target met). Runs that logged their parts at the finish use
+    # those (exactly the game's numbers); older runs are rescored here with the same formula.
     time_s = num(fin[0]["value"]) if fin else float("nan")
     mass = num(picks[0]["value"]) if picks else 5.0
     kcal = num(ticks[-1]["value2"]) if ticks else 0.0
+    marker = next((r for r in rows if r["event"] == "scoring:avg6"), None)
+    coins_total = int(num(marker["value2"])) if marker else COINS_ON_COURSE
+    end = fin[0] if fin else (rows[-1] if rows else None)
+    strokes = int(num(end["rows"])) if end else len(ev("row"))
+    good_curls = int(num(end["curls"])) if end else len(ev("curl"))
+    pct = lambda value, target: max(0.0, min(PART_CAP, 100.0 * value / target)) if target > 0 else 0.0
+    # Station: a lock = half a trial + up to half for accuracy; a basket = a whole trial. Lock runs expect 3 x 3
+    # trials; old basketball runs had different shot counts, so they are judged on the shots they took.
+    station_pts = (sum(0.5 + 0.5 * max(0.0, min(1.0, 1 - num(r["value"]) / 0.06)) for r in locks)
+                   + len(ev("shot_made")))
+    expected = 9 if locks else (made + missed)
     parts = {
-        "coins": 10 * len(ev("coin")), "baskets": 25 * made + lock_bonus,
-        "curls": 0.6 * mass * len(ev("curl")) - 2 * len(ev("rep_rejected")),
-        "rowing": float(len(ev("row"))),
-        "intensity": 40 * kcal / max(0.5, (time_s if time_s == time_s else 60) / 60),
-        "time": max(0.0, 600 - time_s) if time_s == time_s else 0.0,
+        "coins": pct(len(ev("coin")), coins_total),
+        "curls": pct(good_curls * mass / 10 - len(ev("rep_rejected")) / 3, TARGET_CURLS_10KG),
+        "rowing": pct(strokes, TARGET_STROKES),
+        "intensity": pct(kcal / max(0.5, (time_s if time_s == time_s else 60) / 60), TARGET_KCAL_PER_MIN),
+        "time": pct(TARGET_SECONDS, time_s) if time_s == time_s and time_s > 1 else 0.0,
     }
+    if expected > 0:
+        parts["station"] = pct(station_pts, expected)
+    p1, p2, p3 = ev("score_parts"), ev("score_parts2"), ev("score_parts3")
+    if p1 and p2 and p3:  # logged by the game at the finish
+        parts = {"coins": num(p1[0]["value"]), "station": num(p1[0]["value2"]), "curls": num(p2[0]["value"]),
+                 "rowing": num(p2[0]["value2"]), "intensity": num(p3[0]["value"]), "time": num(p3[0]["value2"])}
     logged = ev("score")
-    score = num(logged[0]["value"]) if logged else sum(parts.values())
+    score = num(logged[0]["value"]) if (logged and marker) else sum(parts.values()) / len(parts)
     return {
         "course": course, "score": score if fin else float("nan"), "parts": parts, "too_fast": len(ev("rep_rejected")),
         "path": path, "stamp": stamp_of(path), "rows": rows,
@@ -338,7 +363,7 @@ def build(watch=False):
                  f'{mmss(t)} · {latest["stamp"]:%d %b, %H:%M}' if latest["stamp"] and t == t else "not finished"),
             tile("Best score, this course", "–" if best_score != best_score else f"{best_score:,.0f}",
                  f'course {latest["course"]}, {len(same_course)} finished run' + ("" if len(same_course) == 1 else "s")),
-            tile("Coins", f'{latest["coins"]}', "of 69"),
+            tile("Coins", f'{latest["coins"]}', f'of {COINS_ON_COURSE}'),
             tile("Rowing strokes", f'{latest["strokes"]}'),
             tile("Curls", f'{latest["curls"]}', f'{latest["mass"]:.0f} kg dumbbell' if latest["mass"] == latest["mass"] else ""),
             tile("Calories", "–" if latest["kcal"] != latest["kcal"] else f'{latest["kcal"]:.0f} kcal', "estimate from activity type"),
@@ -348,10 +373,12 @@ def build(watch=False):
 
     # Score per finished run (the combined "best"); runs before the score existed are scored from their logs.
     pts = [(i + 1, r["score"]) for i, r in enumerate(done)]
-    tip = lambda x, y: (f'Run {int(x)}: {y:,.0f} points, {mmss(done[int(x) - 1]["time"])}, course {done[int(x) - 1]["course"]}'
+    tip = lambda x, y: (f'Run {int(x)}: score {y:,.0f} of 100 ('
+                        + ", ".join(f'{k} {v:.0f}' for k, v in done[int(x) - 1]["parts"].items())
+                        + f'), {mmss(done[int(x) - 1]["time"])}, course {done[int(x) - 1]["course"]}'
                         + (f' ({done[int(x) - 1]["stamp"]:%d %b %H:%M})' if done[int(x) - 1]["stamp"] else ""))
     chart_time = line_chart([{"name": "score", "var": "--series-1", "points": pts, "tip": tip}],
-                            "finished run (in order)", "points", desc="Combined score per finished run")
+                            "finished run (in order)", "score (of 100)", desc="Score per finished run")
 
     # Speed through the course: latest vs best.
     sp = []
@@ -402,9 +429,11 @@ def build(watch=False):
     legend = " &nbsp; ".join(key(p["var"], p["name"]) for p in paths)
 
     parts.append('<div class="grid2">')
-    parts.append(f'<div class="card"><h2>Score per finished run</h2><p class="what">Coins x 10, baskets x 25, good curls x 0.6 x kg '
-                 f'(minus 2 per too-fast curl), strokes x 1, 40 x kcal per minute, plus 600 minus seconds. Higher is better. '
-                 f'Runs before 11 Dec have no calorie data. Hover a point for details.</p>{chart_time}</div>')
+    parts.append(f'<div class="card"><h2>Score per finished run</h2><p class="what">The average of six parts, each a % of its '
+                 f'target (at most {PART_CAP:.0f}): coins collected; station trials (a lock = 50 + up to 50 for accuracy); '
+                 f'{TARGET_CURLS_10KG:.0f} good 10 kg curls (a too-fast curl takes off a third of one); {TARGET_STROKES:.0f} strokes; '
+                 f'{TARGET_KCAL_PER_MIN} kcal per minute; time = 100 x {TARGET_SECONDS:.0f} s / your time. 100 = every target met. '
+                 f'Runs before 11 Dec have no calorie data. Hover a point for the parts.</p>{chart_time}</div>')
     parts.append(f'<div class="card"><h2>Speed through the course</h2><p class="what">Head speed from the ghost recordings, smoothed over 1 s.</p>{chart_speed}</div>')
     parts.append(f'<div class="card"><h2>The dumbbell: lifting speed per curl</h2><p class="what">Curls slow down as you tire. '
                  f'Fatigue mode: {html.escape(latest["mode"] or "not logged") if latest else "-"}.</p>{chart_reps}'

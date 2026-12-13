@@ -118,6 +118,7 @@ public class GhostRace : MonoBehaviour
         RunScore = scoreProvider != null ? scoreProvider() : 0f;
         rec.WriteLine("#finish," + F(time));
         rec.WriteLine("#score," + F(RunScore));
+        rec.WriteLine("#scoring," + Scoring);
         rec.WriteLine("#course," + course);
         rec.Dispose();
         rec = null;
@@ -136,6 +137,10 @@ public class GhostRace : MonoBehaviour
         }
     }
 
+    // The score formula (WorkoutHud.Score). A best run scored with another formula keeps its ghost, but its score
+    // counts as 0, so the next finished run replaces it (13 Dec: 1729 on the old points scale vs about 84 of 100).
+    const string Scoring = "avg6";
+
     void LoadBest()
     {
         samples.Clear();
@@ -144,11 +149,13 @@ public class GhostRace : MonoBehaviour
         if (!File.Exists(BestPath)) { Debug.Log($"GhostRace: no best run yet on course {course}"); return; }
         try
         {
+            string scoring = "";
             foreach (string line in File.ReadAllLines(BestPath))
             {
                 if (line.StartsWith("t,")) continue;
                 string[] p = line.Split(',');
                 if (line.StartsWith("#finish")) { if (p.Length > 1) BestTime = P(p[1]); continue; }
+                if (line.StartsWith("#scoring")) { if (p.Length > 1) scoring = p[1].Trim(); continue; }
                 if (line.StartsWith("#score")) { if (p.Length > 1) BestScore = P(p[1]); continue; }
                 if (line.StartsWith("#")) continue;
                 if (p.Length < 11) continue;
@@ -162,6 +169,11 @@ public class GhostRace : MonoBehaviour
                 });
             }
             if (BestTime <= 0f) samples.Clear(); // an unfinished run is no ghost
+            if (scoring != Scoring)
+            {
+                Debug.Log($"GhostRace: the best run was scored with another formula ({(scoring.Length > 0 ? scoring : "points")}); its score counts as 0");
+                BestScore = 0f;
+            }
             Debug.Log($"GhostRace: best run on course {course}: score {BestScore:0}, {BestTime:0.0} s, {samples.Count} samples");
         }
         catch (Exception e) { Debug.LogWarning("GhostRace: could not load the best run: " + e.Message); samples.Clear(); }
@@ -181,7 +193,7 @@ public class GhostRace : MonoBehaviour
         gRight.position = Vector3.Lerp(a.right, b.right, f);
         gLabelT.position = h + Vector3.up * 0.3f;
         bool ended = t >= samples[samples.Count - 1].t;
-        gLabel.text = ended ? $"BEST {BestScore:0} pts\nfinished" : $"BEST {BestScore:0} pts";
+        gLabel.text = ended ? $"BEST {BestScore:0}/100\nfinished" : $"BEST {BestScore:0}/100";
     }
 
     // The last sample at or before time t (binary search; samples are in time order).

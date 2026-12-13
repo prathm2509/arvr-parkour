@@ -341,6 +341,8 @@ public class LocomotionTechnique : MonoBehaviour
         bool busyWithTask = tTaskRunning || StationActive;
         hud.StationText = hoop.Active ? hoop.Status : lockKey.Active ? lockKey.Status : "";
         hud.StationTitle = stationTask == StationTask.Basketball ? "BASKETBALL" : "LOCK AND KEY";
+        hud.stationTrialsExpected = stationTask == StationTask.LockAndKey ? 3 * (lockKey != null ? lockKey.trials : 3)
+                                  : stationTask == StationTask.Basketball ? 3 * hoop.shots : 0; // 3 stations
 
         // Dumbbell-hand trigger with hysteresis: press above 0.75, release below 0.4.
         float trig = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, stoneCtrl);
