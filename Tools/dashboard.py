@@ -96,7 +96,9 @@ def read_workout(path):
     speeds = [s for s in speeds if not math.isnan(s)]
     ticks = ev("tick")
     watts = [num(r["value"]) for r in ticks if num(r["value"]) > 5]
-    made, missed = len(ev("shot_made")), len(ev("shot_missed"))
+    locks = ev("lock")  # lock-and-key trials (13 Dec): value = alignment error (m)
+    made, missed = len(ev("shot_made")) + len(locks), len(ev("shot_missed"))
+    lock_bonus = sum(25 * max(0.0, min(1.0, 1 - num(r["value"]) / 0.06)) for r in locks)
     modes = ev("fatigue_mode")
     picks = ev("pick")
     course = next((r["event"].split(":", 1)[1] for r in rows if r["event"].startswith("course:")), None) or course_by_date(stamp_of(path))
@@ -106,7 +108,7 @@ def read_workout(path):
     mass = num(picks[0]["value"]) if picks else 5.0
     kcal = num(ticks[-1]["value2"]) if ticks else 0.0
     parts = {
-        "coins": 10 * len(ev("coin")), "baskets": 25 * made,
+        "coins": 10 * len(ev("coin")), "baskets": 25 * made + lock_bonus,
         "curls": 0.6 * mass * len(ev("curl")) - 2 * len(ev("rep_rejected")),
         "rowing": float(len(ev("row"))),
         "intensity": 40 * kcal / max(0.5, (time_s if time_s == time_s else 60) / 60),
@@ -341,7 +343,7 @@ def build(watch=False):
             tile("Curls", f'{latest["curls"]}', f'{latest["mass"]:.0f} kg dumbbell' if latest["mass"] == latest["mass"] else ""),
             tile("Calories", "–" if latest["kcal"] != latest["kcal"] else f'{latest["kcal"]:.0f} kcal', "estimate from activity type"),
             tile("Rowing power", "–" if latest["watts"] != latest["watts"] else f'{latest["watts"]:.0f} W', "game value, rowing-machine formula"),
-            tile("Baskets", f'{latest["made"]} of {latest["shots"]}' if latest["shots"] else "–"),
+            tile("Station task", f'{latest["made"]} of {latest["shots"]}' if latest["shots"] else "–", "baskets or locks"),
         ]) + "</div>")
 
     # Score per finished run (the combined "best"); runs before the score existed are scored from their logs.
@@ -424,7 +426,7 @@ def build(watch=False):
             "–" if r["watts"] != r["watts"] else f'{r["watts"]:.0f}',
             "–" if r["mass"] != r["mass"] else f'{r["mass"]:.0f}', html.escape(r["mode"] or "–")]) + "</tr>")
     parts.append('<div class="card"><h2>Every run</h2><table><tr><th>Run</th><th>Score</th><th>Course</th><th>Time</th><th>Coins</th><th>Strokes</th>'
-                 '<th>Curls</th><th>Baskets</th><th>Launches</th><th>Top speed (m/s)</th><th>kcal</th><th>Watts</th>'
+                 '<th>Curls</th><th>Station</th><th>Launches</th><th>Top speed (m/s)</th><th>kcal</th><th>Watts</th>'
                  '<th>Dumbbell (kg)</th><th>Fatigue mode</th></tr>' + "".join(rows_html) + "</table></div>")
     parts.append("</body></html>")
     os.makedirs(OUT_DIR, exist_ok=True)

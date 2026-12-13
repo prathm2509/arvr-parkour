@@ -45,6 +45,8 @@ public class WorkoutHud : MonoBehaviour
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
     public float FinalScore { get; private set; }
+    public string StationTitle = "LOCK AND KEY";   // set by LocomotionTechnique
+    float lockBonus;                               // accuracy points from lock-and-key trials
     string scoreBreakdown = "";
 
     // The run's combined score (11 Dec: "best should combine every aspect, I can just skip coins and have the lowest
@@ -55,7 +57,7 @@ public class WorkoutHud : MonoBehaviour
     public (float total, float coins, float baskets, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
     {
         float c = coins * 10f;
-        float b = shotsMade * 25f;
+        float b = shotsMade * 25f + lockBonus; // baskets or locks x 25, plus up to 25 per lock for accuracy
         float cu = stone.CurlsCounted * 0.6f * stone.mass - 2f * stone.TooFastCount;
         float s = row.Strokes;
         float minutes = Mathf.Max(0.5f, (counter != null && counter.timeCounter > 0f ? counter.timeCounter : activeTime) / 60f);
@@ -108,7 +110,7 @@ public class WorkoutHud : MonoBehaviour
             Log("finish", counter.timeCounter);
             var sc = Score(true, counter.timeCounter);
             FinalScore = sc.total;
-            scoreBreakdown = $"coins {sc.coins:0} + baskets {sc.baskets:0} + curls {sc.curls:0} + rowing {sc.strokes:0} + intensity {sc.intensity:0} + time {sc.time:0}";
+            scoreBreakdown = $"coins {sc.coins:0} + station {sc.baskets:0} + curls {sc.curls:0} + rowing {sc.strokes:0} + intensity {sc.intensity:0} + time {sc.time:0}";
             Log("score", sc.total, sc.time);
         }
 
@@ -129,7 +131,7 @@ public class WorkoutHud : MonoBehaviour
             return $"{Key}PICK A DUMBBELL</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
 
         if (mode == "station")
-            return $"{Key}BASKETBALL</color>  (each basket: +25% power)\n" +
+            return $"{Key}{StationTitle}</color>  (each {(StationTitle == "BASKETBALL" ? "basket" : "lock")}: +25% power)\n" +
                    $"<color=#8FD3FF>{StationText}</color>" +
                    (Time.time < flashUntil ? $"\n<color=#FFD54A>{flashText}</color>" : "") +
                    $"\nPOWER <color=#FF8C1A>{new string('|', Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f))}</color>";
@@ -185,9 +187,18 @@ public class WorkoutHud : MonoBehaviour
                $"{row.Strokes} rows, {stone.CurlsCounted} curls" +
                (monitor != null ? $", about {monitor.Kcal:0} kcal, {monitor.AverageWatts:0} W rowing" : "") + "\n" +
                $"{row.Strokes / minutes:0} strokes/min, {row.MetresRowed:0} m, moving {MovingPercent():0}%" +
-               (shotsTaken > 0 ? $"\nbaskets: {shotsMade} of {shotsTaken}" : "") +
+               (shotsTaken > 0 ? $"\n{(StationTitle == "BASKETBALL" ? "baskets" : "locks")}: {shotsMade} of {shotsTaken}" : "") +
                (paceResults.Length > 0 ? "\npace: " + paceResults : "") +
                ghostLine;
+    }
+
+    // A lock-and-key trial: 25 points per lock (via shotsMade) plus up to 25 for accuracy (error under the threshold).
+    public void OnLockTrial(int trial, float errorMetres, float seconds, float threshold)
+    {
+        shotsTaken++;
+        shotsMade++;
+        lockBonus += 25f * Mathf.Clamp01(1f - errorMetres / Mathf.Max(0.001f, threshold));
+        Log("lock", errorMetres, seconds);
     }
 
     public void OnShot(int shot, bool made, float errorMetres, float seconds)
