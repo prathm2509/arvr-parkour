@@ -117,6 +117,9 @@ public class LocomotionTechnique : MonoBehaviour
     public bool snapTurn = true;
     public float snapTurnAngle = 45f;
 
+    [Header("Thaw (13 Dec): the course starts frozen and your effort melts it (more settings on the Thaw component)")]
+    public bool thawWorld = true;
+
     [Header("Debug (read only)")]
     [SerializeField] string mode;
     [SerializeField] bool picked;
@@ -145,6 +148,7 @@ public class LocomotionTechnique : MonoBehaviour
     HoopStation hoop;
     CoinLayout layout;
     River river;
+    Thaw thaw;
     ComfortVignette vignette;
     GhostRace ghost;
     RowingMonitor monitor;
@@ -296,8 +300,15 @@ public class LocomotionTechnique : MonoBehaviour
         if (river == null) river = gameObject.AddComponent<River>();
         river.Build();
 
-        // The course version: runs are only compared with runs on the same course.
-        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}";
+        // Thaw: the course starts in winter and your effort melts it (frozen coins and rivers, spring waves).
+        thaw = GetComponent<Thaw>();
+        if (thaw == null) thaw = gameObject.AddComponent<Thaw>();
+        thaw.thawOn = thawWorld;
+        thaw.Init(transform, hmd.transform, stone, row, river, hud, parkourCounter);
+
+        // The course version: runs are only compared with runs on the same course. Frozen coins change the rules,
+        // so a Thaw run is its own course version ("t1").
+        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "");
         hud.Log("course:" + course, 0f);
         ghost.course = course;
         ghost.scoreProvider = () => hud.Score(true, parkourCounter != null ? parkourCounter.timeCounter : 0f).total;
@@ -354,6 +365,9 @@ public class LocomotionTechnique : MonoBehaviour
         // A or X is the STOP button: hold to brake, press to cancel the slingshot, press in the air to stop and drop.
         bool stopHeld = OVRInput.Get(OVRInput.Button.One) || OVRInput.Get(OVRInput.Button.Three);
         bool stopPressed = OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three);
+
+        // After the finish, A or X takes you up to look down at your thawed trail (and back): hold still meanwhile.
+        if (thaw != null && thaw.UpdateOverlook(stopPressed)) busyWithTask = true;
 
         bool started = parkourCounter != null && parkourCounter.parkourStart;
         UpdateDumbbell(started);
@@ -438,6 +452,7 @@ public class LocomotionTechnique : MonoBehaviour
                     if (TryGetLaunch(PullBeforeRelease(), out Vector3 v, out float reach))
                     {
                         float spent = stone.SpendAll();
+                        if (thaw != null) thaw.OnLaunch(BodyFeet(), spent / stone.Capacity); // a wave of spring
                         Launch(v);
                         hud.OnLaunch(reach, spent);
                     }
@@ -628,6 +643,7 @@ public class LocomotionTechnique : MonoBehaviour
         {
             beat.SetSection(0);
             pace.Stop();
+            if (thaw != null) thaw.OnFinish(); // the finish tree blooms with the run's effort
             return;
         }
         ParkourCounter pc = parkourCounter;
@@ -956,14 +972,16 @@ public class LocomotionTechnique : MonoBehaviour
     void UpdateRiver()
     {
         bool now = river != null && !flying && river.InRiver(BodyFeet());
-        row.waterDrag = now ? river.Drag : 0f;
+        // Thaw: ice you haven't melted is slush and drags more than open water.
+        float iceDrag = now && thaw != null ? thaw.RiverDragFactor(BodyFeet()) : 1f;
+        row.waterDrag = now ? river.Drag * iceDrag : 0f;
         if (now == inRiver) return;
         inRiver = now;
         float speed = rowVelocity.magnitude;
-        hud.Log(now ? "river_in" : "river_out", speed);
+        hud.Log(now ? "river_in" : "river_out", speed, iceDrag);
         if (now)
         {
-            hud.Flash("RIVER: water drag, row hard!", 2.5f);
+            hud.Flash(iceDrag > 1.01f ? "FROZEN RIVER: slush drags. Row hard to break the ice!" : "RIVER: water drag, row hard!", 2.5f);
             if (impactSource != null && splash != null) impactSource.PlayOneShot(splash, Mathf.Clamp01(0.3f + speed / 8f));
         }
     }
@@ -1228,11 +1246,28 @@ public class LocomotionTechnique : MonoBehaviour
         }
         else if (other.CompareTag("coin"))
         {
-            parkourCounter.coinCount += 1;
-            GetComponent<AudioSource>().Play();
-            other.gameObject.SetActive(false);
-            if (hud != null) hud.OnCoin();
+            TryCollectCoin(other, true);
         }
         // These are for the game mechanism.
+    }
+
+    // Thaw: a frozen coin can't be collected; if it thaws while you're still inside it, it is collected then.
+    void OnTriggerStay(Collider other)
+    {
+        if (thaw != null && thaw.Active && other.CompareTag("coin")) TryCollectCoin(other, false);
+    }
+
+    void TryCollectCoin(Collider other, bool entering)
+    {
+        if (!other.gameObject.activeInHierarchy) return;
+        if (thaw != null && thaw.IsFrozen(other.gameObject))
+        {
+            if (entering) thaw.OnFrozenCoinTouched(other.gameObject);
+            return;
+        }
+        parkourCounter.coinCount += 1;
+        GetComponent<AudioSource>().Play();
+        other.gameObject.SetActive(false);
+        if (hud != null) hud.OnCoin();
     }
 }
