@@ -36,11 +36,12 @@ public class LocomotionTechnique : MonoBehaviour
     [Tooltip("With both controllers on, the dumbbell sits in the right hand (untick for left). With one controller, it goes to whichever one is on.")]
     public bool rightHanded = true;
 
-    public enum StationTask { LockAndKey, Basketball, OriginalT }
+    public enum StationTask { LockAndKey, Basketball, OriginalT, VertexLock }
 
     [Header("Station task")]
-    [Tooltip("Lock and key (13 Dec): the course's T task, 3 trials, a key for good alignment. Basketball: arcade hoop. OriginalT: the course's 5-trial task.")]
-    public StationTask stationTask = StationTask.LockAndKey;
+    [Tooltip("VertexLock (13 Dec, the pitch's pivot without ghost hands): lock the T's tip, then a bar end, then the last end. " +
+             "Lock and key: the course's T task, 3 trials, a key for good alignment. Basketball: arcade hoop. OriginalT: the course's 5-trial task.")]
+    public StationTask stationTask = StationTask.VertexLock;
 
     [Header("Rowing")]
     [Tooltip("How much harder each pull pushes per unit of curl power (a full set with 5 kg = power 1, with 10 kg = 2).")]
@@ -168,7 +169,8 @@ public class LocomotionTechnique : MonoBehaviour
     Vector3 padPos, padAim;
     int hoopDoneSection = -1;
     LockKeyStation lockKey;
-    bool StationActive => hoop.Active || (lockKey != null && lockKey.Active);
+    PinStation pin;
+    bool StationActive => hoop.Active || (lockKey != null && lockKey.Active) || (pin != null && pin.Active);
     CapsuleCollider body;
     Transform stoneHand, forkHand;
     OVRInput.Controller stoneCtrl, forkCtrl;
@@ -274,6 +276,17 @@ public class LocomotionTechnique : MonoBehaviour
             stone.AddEnergy(stone.Capacity * basketPowerBonus);
             hud.Flash($"+{basketPowerBonus * 100f:0}% POWER", 2f);
         };
+        // Lock the T's corners (the default station since 13 Dec): tip, then a bar end, then the last end.
+        pin = GetComponent<PinStation>();
+        if (pin == null) pin = gameObject.AddComponent<PinStation>();
+        pin.Init(transform, hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor, leftController, rightController, selectionTaskMeasure);
+        pin.TrialDone += (trial, finished, error, seconds) =>
+        {
+            hud.OnLockTrial(trial, error, seconds, pin.lockThreshold);
+            hud.Log("pin_rotation", pin.LastRotationError); // degrees left between the two Ts
+            stone.AddEnergy(stone.Capacity * basketPowerBonus);
+            hud.Flash($"+{basketPowerBonus * 100f:0}% POWER", 2f);
+        };
         hoop.ShotScored += (shot, made, error, seconds) =>
         {
             hud.OnShot(shot, made, error, seconds);
@@ -355,10 +368,12 @@ public class LocomotionTechnique : MonoBehaviour
                             selectionTaskMeasure.donePanel.activeSelf;
         if (hoop.Active && hoop.Tick()) FinishHoop();
         if (lockKey.Active && lockKey.Tick()) FinishHoop();
+        if (pin.Active && pin.Tick()) FinishHoop();
         bool busyWithTask = tTaskRunning || StationActive;
-        hud.StationText = hoop.Active ? hoop.Status : lockKey.Active ? lockKey.Status : "";
-        hud.StationTitle = stationTask == StationTask.Basketball ? "BASKETBALL" : "LOCK AND KEY";
+        hud.StationText = hoop.Active ? hoop.Status : lockKey.Active ? lockKey.Status : pin.Active ? pin.Status : "";
+        hud.StationTitle = stationTask == StationTask.Basketball ? "BASKETBALL" : stationTask == StationTask.VertexLock ? "LOCK THE T" : "LOCK AND KEY";
         hud.stationTrialsExpected = stationTask == StationTask.LockAndKey ? 3 * (lockKey != null ? lockKey.trials : 3)
+                                  : stationTask == StationTask.VertexLock ? 3 * pin.trials
                                   : stationTask == StationTask.Basketball ? 3 * hoop.shots : 0; // 3 stations
 
         // Dumbbell-hand trigger with hysteresis: press above 0.75, release below 0.4.
@@ -600,9 +615,9 @@ public class LocomotionTechnique : MonoBehaviour
     {
         hoopDoneSection = section;
         stand.SetHeldVisible(true);
-        bool lk = stationTask == StationTask.LockAndKey;
-        int taken = lk ? lockKey.Taken : hoop.Taken, made = lk ? lockKey.Locked : hoop.Made;
-        float sumTime = lk ? lockKey.SumTime : hoop.SumTime, sumErr = lk ? lockKey.SumError : hoop.SumError;
+        bool lk = stationTask == StationTask.LockAndKey, vl = stationTask == StationTask.VertexLock;
+        int taken = vl ? pin.Taken : lk ? lockKey.Taken : hoop.Taken, made = vl ? pin.Locked : lk ? lockKey.Locked : hoop.Made;
+        float sumTime = vl ? pin.SumTime : lk ? lockKey.SumTime : hoop.SumTime, sumErr = vl ? pin.SumError : lk ? lockKey.SumError : hoop.SumError;
         if (selectionTaskMeasure != null && taken > 0)
         {
             // The course's record prints the part's sums divided by 5 as averages.
@@ -803,6 +818,7 @@ public class LocomotionTechnique : MonoBehaviour
     {
         if (hoop.Active) { hoop.End(); FinishHoop(); }
         if (lockKey.Active) { lockKey.End(); FinishHoop(); }
+        if (pin.Active) { pin.End(); FinishHoop(); }
         CancelAim();
         flying = false;
         velocity = Vector3.zero;
@@ -1237,6 +1253,7 @@ public class LocomotionTechnique : MonoBehaviour
             face.y = 0f;
             if (face.sqrMagnitude < 1e-4f) face = other.transform.position - BodyFeet();
             if (stationTask == StationTask.Basketball) hoop.Begin(BodyFeet(), face, stoneHand, stoneCtrl);
+            else if (stationTask == StationTask.VertexLock) pin.Begin(BodyFeet(), face);
             else lockKey.Begin(BodyFeet(), face);
             stand.SetHeldVisible(false); // that hand holds the ball, the T or the key now
             hud.Log("station_start", section);
