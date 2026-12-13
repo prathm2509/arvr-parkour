@@ -19,6 +19,8 @@ using UnityEngine;
 //   SLING: hold the dumbbell hand's TRIGGER, pull back, let go: you launch toward your other hand (with one
 //          controller: toward where you pressed). It needs curl power, which sets the reach (up to 30 m) and is
 //          used up. There is no free hop: in the first test, free 5 m hops beat rowing and replaced the workout.
+//   BRAKE: hold either index TRIGGER on the ground (between pulls). The dumbbell hand's trigger also starts the
+//          slingshot when you have power, so you come to a stop while you aim.
 //   A or X = STOP: hold to brake on the ground, press while aiming to cancel the slingshot (power kept), press while
 //   flying to stop and drop.  B or Y = respawn (sandbox).  Thumbstick left/right = snap turn.
 //
@@ -117,6 +119,10 @@ public class LocomotionTechnique : MonoBehaviour
     public bool snapTurn = true;
     public float snapTurnAngle = 45f;
 
+    [Header("Brakes")]
+    [Tooltip("Hold either index trigger on the ground to brake (between pulls). A or X always brake too.")]
+    public bool triggerBrakes = true;
+
     [Header("Thaw (13 Dec): the course starts frozen and your effort melts it (more settings on the Thaw component)")]
     public bool thawWorld = true;
 
@@ -167,7 +173,7 @@ public class LocomotionTechnique : MonoBehaviour
     Transform stoneHand, forkHand;
     OVRInput.Controller stoneCtrl, forkCtrl;
     float switchSince = -1f, hideStandAt = -1f, standYaw;
-    bool triggerHeld, turnArmed = true, everGrounded;
+    bool triggerHeld, freeTriggerHeld, turnArmed = true, everGrounded;
     bool forkIsAnchor;          // one controller: the fork is the spot where the trigger was pressed
     Vector3 slingAnchorLocal;   // ...stored in rig space
     Vector3 startPosition, standAnchorLocal, groundNormal = Vector3.up, rowVelocity;
@@ -366,6 +372,17 @@ public class LocomotionTechnique : MonoBehaviour
         bool stopHeld = OVRInput.Get(OVRInput.Button.One) || OVRInput.Get(OVRInput.Button.Three);
         bool stopPressed = OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three);
 
+        // Brakes on the index triggers (13 Dec, the developer: "there's still no brake"; the log showed A/X was never
+        // pressed). Hold EITHER trigger on the ground to brake. The free hand's trigger only brakes; the dumbbell
+        // hand's trigger also starts the slingshot when you have power, so you stop while you aim. A trigger squeezed
+        // during a pull doesn't brake (a hard grip can pull the index finger along). Not in the air: there A/X stops.
+        OVRInput.Controller freeCtrl = stoneCtrl == rightController ? leftController : rightController;
+        float freeTrig = OVRInput.IsControllerConnected(freeCtrl) ? OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, freeCtrl) : 0f;
+        bool freeNow = freeTriggerHeld ? freeTrig > 0.35f : freeTrig > 0.6f;
+        bool freePressed = freeNow && !freeTriggerHeld;
+        freeTriggerHeld = freeNow;
+        bool triggerBrake = triggerBrakes && (freeTriggerHeld || triggerHeld) && !row.IsPulling;
+
         // After the finish, A or X takes you up to look down at your thawed trail (and back): hold still meanwhile.
         if (thaw != null && thaw.UpdateOverlook(stopPressed)) busyWithTask = true;
 
@@ -417,16 +434,21 @@ public class LocomotionTechnique : MonoBehaviour
                 hud.Log("brake_button", rowVelocity.magnitude);
             }
 
+            if (triggerBrakes && (pressed || freePressed) && !row.IsPulling) hud.Log("brake_trigger", rowVelocity.magnitude);
+
             if (pressed && picked && !row.IsPulling && !stopHeld)
             {
                 if (stone.Charge >= minLaunchCharge) StartAim();
-                else hud.Flash("sling needs power: curl first");
+                // Without power the trigger just brakes; explain only on a jump pad, where you'd want to launch.
+                else if (layout != null && layout.TryGetPad(BodyFeet(), 2.5f, out _, out _)) hud.Flash("sling needs power: curl first");
+                else if (!triggerBrakes) hud.Flash("sling needs power: curl first");
             }
 
-            // You keep gliding while you aim, but can't add speed. Holding STOP brakes and blocks pulls.
-            row.brakeHeld = stopHeld;
+            // Holding STOP (A/X) or a trigger brakes and blocks pulls (so while you aim, you come to a stop).
+            bool braking = stopHeld || triggerBrake;
+            row.brakeHeld = braking;
             float slopeAccel = !grounded ? 0f : -grade * 9.81f * (grade > 0f ? slopeGravityUphill : slopeGravity);
-            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !stopHeld, false, slopeAccel);
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !braking, false, slopeAccel);
 
             if (aiming)
             {

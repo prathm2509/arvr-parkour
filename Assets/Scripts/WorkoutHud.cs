@@ -178,9 +178,9 @@ public class WorkoutHud : MonoBehaviour
         bool showHint = Time.time - pickTime < hintSeconds || row.Strokes < 3;
         if (showHint)
             return $"{Key}GRIP</color> + pull to chest: row\n" +
-                   $"stop pulling or start a curl: you stop\n" +
+                   $"hold a {Key}TRIGGER</color> (or A/X): brake\n" +
                    $"{Key}CURL</color> (no buttons): power\n" +
-                   $"{Key}TRIGGER</color>, pull back, let go: sling (needs power)";
+                   $"dumbbell {Key}TRIGGER</color>, pull back, let go: sling (needs power)";
 
         int filled = Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f);
         string bar = new string('|', filled) + new string('.', 12 - filled);
