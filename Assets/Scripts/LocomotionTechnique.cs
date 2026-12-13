@@ -8,7 +8,7 @@ using UnityEngine;
 //          (or squeeze the grip next to it) to pick it up. It stays in your hand, sagging and trailing behind
 //          your hand like the gym test's dumbbells. Rowing starts once you hold one.
 //   ROW:   hold GRIP and pull your hand(s) to your chest. Each pull adds speed and you glide like a boat.
-//          Hold the grip with your hand still to brake. The glide turns toward where you face.
+//          Hold A or X to brake. The glide turns toward where you face.
 //   BEAT:  a click sets the stroke rate (24, 28, 32 strokes per minute in sections 1-3). A pull that starts
 //          on the click pushes 30% harder and chimes.
 //   CURL:  with no button pressed on the dumbbell hand, curl. Each curl banks energy (mass x g x lift height),
@@ -19,7 +19,8 @@ using UnityEngine;
 //   SLING: hold the dumbbell hand's TRIGGER, pull back, let go: you launch toward your other hand (with one
 //          controller: toward where you pressed). It needs curl power, which sets the reach (up to 30 m) and is
 //          used up. There is no free hop: in the first test, free 5 m hops beat rowing and replaced the workout.
-//   A or X while flying = stop and drop.  B or Y = respawn (sandbox).  Thumbstick left/right = snap turn.
+//   A or X = STOP: hold to brake on the ground, press while aiming to cancel the slingshot (power kept), press while
+//   flying to stop and drop.  B or Y = respawn (sandbox).  Thumbstick left/right = snap turn.
 //
 // You follow the ground (roads, hills, bridges) and fall off edges. Trees and buildings don't block you,
 // as with the sandbox's original technique. Your body (the coin-collecting capsule) stands under your head.
@@ -90,7 +91,11 @@ public class LocomotionTechnique : MonoBehaviour
     public float minWalkableNormalY = 0.6f;
 
     [Header("Slingshot")]
-    public float gravity = 9.81f;
+    [Tooltip("Gravity in flight (m/s^2). The launch speed is sqrt(gravity x reach), so the arcs keep exactly the same "
+           + "shape (same pads, same coins) at any value; lower gravity only flies them slower. 9.81 until 13 Dec: a "
+           + "full launch hit 12.5 m/s forward and 11-14 m/s up and down in 2.5 s, twice the 6.5 m/s rowing cap, and "
+           + "test 14 ended 'very motion sick'. At 4: about 7.7 m/s forward and up/down, 3.9 s in the air.")]
+    public float gravity = 4f;
     [Tooltip("Reach (m) at a 45 degree launch for charge 0, 1, 2, 3 (charge 3 = a full set with 5 kg).")]
     public float[] reachByCurls = { 0f, 7f, 15f, 30f };
     [Tooltip("The slingshot needs at least this charge (0.5 = 2 curls with 5 kg, 1 curl with 10 kg).")]
@@ -99,8 +104,9 @@ public class LocomotionTechnique : MonoBehaviour
     public float pullClick = 0.25f;
     public float minAngle = 10f;
     public float maxAngle = 60f;
-    [Tooltip("After this many seconds in the air, you stop moving forward and drop.")]
-    public float maxFlightTime = 5f;
+    [Tooltip("After this many seconds in the air, you stop moving forward and drop. 8 since the gentler gravity (a full "
+           + "launch now lasts about 3.9 s, longer when landing lower down).")]
+    public float maxFlightTime = 8f;
     [Tooltip("The aim arc is drawn this high above your feet (roughly your body's centre).")]
     public float arcDrawHeight = 1.0f;
 
@@ -343,6 +349,10 @@ public class LocomotionTechnique : MonoBehaviour
         bool released = !trigNow && triggerHeld;
         triggerHeld = trigNow;
 
+        // A or X is the STOP button: hold to brake, press to cancel the slingshot, press in the air to stop and drop.
+        bool stopHeld = OVRInput.Get(OVRInput.Button.One) || OVRInput.Get(OVRInput.Button.Three);
+        bool stopPressed = OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three);
+
         bool started = parkourCounter != null && parkourCounter.parkourStart;
         UpdateDumbbell(started);
 
@@ -354,11 +364,12 @@ public class LocomotionTechnique : MonoBehaviour
         row.beatPeriod = beat.Running ? 60f / Mathf.Max(1f, beat.Spm) : 0f;
 
         bool moving = false;
+        row.brakeHeld = false;
         if (flying)
         {
             rowVelocity = Vector3.zero;
             row.Tick(dt, push, buzz, false, true);
-            if (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three))
+            if (stopPressed)
             {
                 velocity.x = 0f; // stop and drop
                 velocity.z = 0f;
@@ -377,15 +388,29 @@ public class LocomotionTechnique : MonoBehaviour
         }
         else
         {
-            if (pressed && picked && !row.IsPulling)
+            // STOP while aiming = cancel the slingshot. Nothing is spent (power is only used up by a launch).
+            if (aiming && stopPressed)
+            {
+                CancelAim();
+                stone.Buzz(0.3f, 0.06f);
+                hud.Flash("slingshot cancelled: power kept", 1.8f);
+                hud.Log("aim_cancel", stone.Charge);
+            }
+            else if (stopPressed)
+            {
+                hud.Log("brake_button", rowVelocity.magnitude);
+            }
+
+            if (pressed && picked && !row.IsPulling && !stopHeld)
             {
                 if (stone.Charge >= minLaunchCharge) StartAim();
                 else hud.Flash("sling needs power: curl first");
             }
 
-            // You keep gliding while you aim, but can't add speed.
+            // You keep gliding while you aim, but can't add speed. Holding STOP brakes and blocks pulls.
+            row.brakeHeld = stopHeld;
             float slopeAccel = !grounded ? 0f : -grade * 9.81f * (grade > 0f ? slopeGravityUphill : slopeGravity);
-            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking, false, slopeAccel);
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !stopHeld, false, slopeAccel);
 
             if (aiming)
             {
@@ -413,6 +438,12 @@ public class LocomotionTechnique : MonoBehaviour
                         float spent = stone.SpendAll();
                         Launch(v);
                         hud.OnLaunch(reach, spent);
+                    }
+                    else
+                    {
+                        // Let go without pulling back far enough: the other way to cancel.
+                        hud.Flash("no launch (pull was too short): power kept", 1.8f);
+                        hud.Log("aim_cancel", stone.Charge);
                     }
                 }
                 else
@@ -549,6 +580,7 @@ public class LocomotionTechnique : MonoBehaviour
         stone.rumbleAmplitude = stand.RumbleAmplitude;
         hideStandAt = Time.time + 0.6f;
         hud.OnPick(stone.mass);
+        hud.Flash($"{stone.mass:0} kg   |   hold A or X = BRAKE / cancel sling", 4f);
     }
 
     // Uphill heavier, downhill lighter: the slope of the ground in the direction you're moving

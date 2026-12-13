@@ -3,7 +3,8 @@ using UnityEngine;
 
 // Stone Row: rowing moves you, like a boat.
 // Hold GRIP and pull your hand(s) toward your chest: each pull adds speed, and you keep gliding between pulls,
-// slowing down gently. Keep a steady stroke rhythm to keep your speed. To brake, hold the grip with your hand still.
+// slowing down gently. Keep a steady stroke rhythm to keep your speed. To brake, hold A or X (since 13 Dec; before,
+// holding the grip still braked, which fired or failed depending on how steady your hand was).
 // The glide turns slowly toward where you face, and a pull at an angle pushes you that way.
 // Two hands = the full row; one hand = a one-arm row (handy with one controller).
 // Each pull's push is scaled by your curl power, the slope (uphill pulls give less) and the beat
@@ -26,12 +27,21 @@ public class StoneRow : MonoBehaviour
     public float glideSeconds = 3.5f;
     [Tooltip("Each push is fed into your speed over about this long (s) instead of all at once, so speed changes smoothly.")]
     public float pushSmoothSeconds = 0.25f;
-    [Tooltip("Hold the grip with your hand still for this long (s) to brake...")]
+    [Tooltip("Set by LocomotionTechnique each frame: A or X is held. The main brake since 13 Dec.")]
+    public bool brakeHeld = false;
+    [Tooltip("The old brake: hold the grip with your hand still. Off since 13 Dec: a hand wobble above 12 cm/s reset "
+           + "it, so it fired or failed at random, and it also fired when you gripped and paused before a pull.")]
+    public bool gripStillBrakes = false;
+    [Tooltip("Old brake: hold the grip still this long (s).")]
     public float brakeAfter = 0.35f;
-    [Tooltip("...which then stops you this quickly (s).")]
-    public float brakeSeconds = 0.35f;
-    [Tooltip("If you haven't pulled for this long (s), you brake to a stop: you only move while you keep rowing.")]
+    [Tooltip("Firm brake (A/X, or starting a curl): speed lost per second (m/s per s), steady. 6.5 m/s stops in 0.8 s. "
+           + "Before 13 Dec braking was exponential: 18 m/s per s in the first instant, a jolt.")]
+    public float brakeDecel = 8f;
+    [Tooltip("If you haven't pulled for this long (s), you slow to a stop: you only move while you keep rowing.")]
     public float idleBrakeAfter = 2.2f;
+    [Tooltip("That automatic stop's speed loss per second (m/s per s). Gentle (6.5 m/s stops in about 2 s): a stop "
+           + "you didn't ask for is a sickness trigger. Test 14 (13 Dec): 'very motion sick'.")]
+    public float idleBrakeDecel = 3f;
     [Tooltip("Set by LocomotionTechnique each frame: brake now (e.g. while you lift a curl).")]
     public bool externalBrake = false;
     [Tooltip("Set by LocomotionTechnique each frame: quadratic water drag while you're in the river (0 elsewhere).")]
@@ -159,9 +169,12 @@ public class StoneRow : MonoBehaviour
 
         pulling = n > 0;
         if (pulling) lastPullTime = Time.time;
-        // Brake: grip held still, a curl being lifted, or no pull for a while (stop when you stop rowing).
+        // Firm brake: A/X held (always wins), a curl being lifted, or (if switched on) the old grip-still brake.
+        // Gentle brake: no pull for a while (stop when you stop rowing), except while rolling downhill.
         bool rollingDownhill = slopeAccel > 0.3f;
-        braking = !pulling && (anyStillGrip || externalBrake || (Time.time - lastPullTime > idleBrakeAfter && !rollingDownhill));
+        bool firmBrake = brakeHeld || (!pulling && (externalBrake || (gripStillBrakes && anyStillGrip)));
+        bool idleBrake = !pulling && Time.time - lastPullTime > idleBrakeAfter && !rollingDownhill;
+        braking = firmBrake || idleBrake;
 
         // Stroke start: stroke rate and beat check.
         if (pulling && !inStroke)
@@ -207,8 +220,16 @@ public class StoneRow : MonoBehaviour
             if (speedNow > 0.2f && !braking && Mathf.Abs(slopeAccel) > 0.01f)
                 glideLocal = glideLocal / speedNow * Mathf.Max(0f, speedNow + slopeAccel * dt);
 
-            glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, braking ? brakeSeconds : (rollingDownhill ? glideSeconds * 2f : glideSeconds)));
-            if (braking) pendingLocal = Vector3.zero;
+            // Braking takes off a steady amount of speed per second (predictable, no jolt); gliding fades gently.
+            if (braking)
+            {
+                glideLocal = Vector3.MoveTowards(glideLocal, Vector3.zero, (firmBrake ? brakeDecel : idleBrakeDecel) * dt);
+                pendingLocal = Vector3.zero;
+            }
+            else
+            {
+                glideLocal *= Mathf.Exp(-dt / Mathf.Max(0.05f, rollingDownhill ? glideSeconds * 2f : glideSeconds));
+            }
 
             // Water: slowing grows with the square of your speed (row harder to go faster, never pushed back).
             if (waterDrag > 0f)

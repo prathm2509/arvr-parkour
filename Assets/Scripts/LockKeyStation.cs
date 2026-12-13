@@ -24,6 +24,7 @@ public class LockKeyStation : MonoBehaviour
     public float grabRadius = 0.15f;
 
     public bool Active { get; private set; }
+    float beganAt;   // A/X is also the brake: presses in the first second don't skip (you may be braking as you arrive)
     public string Status { get; private set; } = "";
     public int Locked { get; private set; }
     public int Taken { get; private set; }
@@ -71,6 +72,7 @@ public class LockKeyStation : MonoBehaviour
         foreach (MyGrab g in FindObjectsByType<MyGrab>(FindObjectsSortMode.None)) if (g.enabled) { g.enabled = false; grabs.Add(g); }
         Locked = 0; Taken = 0; SumError = 0f; SumTime = 0f;
         Active = true;
+        beganAt = Time.time;
         BuildFixtures();
         StartTrial();
     }
@@ -90,7 +92,7 @@ public class LockKeyStation : MonoBehaviour
     public bool Tick()
     {
         if (!Active) return false;
-        if (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three))
+        if (Time.time - beganAt > 1f && (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three)))
         {
             Status = $"skipped: {Locked} of {Taken} locked";
             End();

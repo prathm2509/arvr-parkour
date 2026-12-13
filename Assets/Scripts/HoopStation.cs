@@ -41,6 +41,7 @@ public class HoopStation : MonoBehaviour
     public float minThrowSpeed = 1.2f;
 
     public bool Active { get; private set; }
+    float beganAt;   // A/X is also the brake: presses in the first second don't skip (you may be braking as you arrive)
     public string Status { get; private set; } = "";
     public int Made { get; private set; }
     public int Taken { get; private set; }
@@ -94,6 +95,7 @@ public class HoopStation : MonoBehaviour
         BuildBall();
         Made = 0; Taken = 0; SumError = 0f; SumTime = 0f;
         Active = true;
+        beganAt = Time.time;
         SpawnBall();
     }
 
@@ -113,7 +115,7 @@ public class HoopStation : MonoBehaviour
         float dt = Time.deltaTime;
         stateTime += dt;
 
-        if (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three))
+        if (Time.time - beganAt > 1f && (OVRInput.GetDown(OVRInput.Button.One) || OVRInput.GetDown(OVRInput.Button.Three)))
         {
             Status = $"skipped: {Made} of {Taken} made";
             End();
