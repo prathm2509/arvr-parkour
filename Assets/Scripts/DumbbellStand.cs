@@ -1,13 +1,16 @@
 using UnityEngine;
 
-// A small stand with three virtual dumbbells (2, 5, 10 kg) that appears in front of you.
+// A small stand with three stones (2, 5, 10 kg) that appears in front of you. (Until 13 Dec late these were
+// dumbbells; the developer asked for "just a stone", with the same three weights.)
 // Pick one up by touching it with the controller and holding still for half a second
-// (or by squeezing the grip). The held dumbbell follows the curl stone, so heavier dumbbells
-// sag lower and trail further behind your hand (pseudo-haptic weight, after Rietzler et al. 2018).
+// (or by squeezing the grip). The held stone follows the curl stone's sagging, lagging point, so heavier stones
+// sag lower and trail further behind your hand (pseudo-haptic weight, after Rietzler et al. 2018). A drawn fist holds
+// it (your stone hand's controller is hidden meanwhile), and it glows orange as your power bar fills.
 public class DumbbellStand : MonoBehaviour
 {
     public static readonly float[] Masses = { 2f, 5f, 10f };
-    static readonly float[] HeadSize = { 0.08f, 0.12f, 0.17f };
+    static readonly float[] StoneSize = { 0.10f, 0.13f, 0.17f };  // diameter (m): bigger for heavier, as real stones
+    static readonly Color[] StoneColour = { new(0.62f, 0.6f, 0.57f), new(0.5f, 0.49f, 0.47f), new(0.38f, 0.37f, 0.36f) };
     // Second version, stronger: the first (1/4/10 cm, 0.05-0.11 s) was visible but did not feel different.
     // Breaking the Tracking (CHI 2018) rated offsets up to ~24 cm "good" and up to ~42 cm acceptable.
     static readonly float[] Sag = { 0.02f, 0.08f, 0.18f };   // metres below the hand at rest
@@ -24,29 +27,33 @@ public class DumbbellStand : MonoBehaviour
     public bool Shown => standRoot != null && standRoot.gameObject.activeSelf;
 
     Transform rig, standRoot, fist;
-    readonly Transform[] bells = new Transform[3];
+    readonly Transform[] bells = new Transform[3];          // the three stones (the name is from the dumbbell days)
+    readonly Renderer[][] stoneParts = new Renderer[3][];
     readonly Vector3[] slotLocal = new Vector3[3];
     float dwell; int dwellIndex = -1;
 
     public void Build(Transform rigRoot)
     {
         rig = rigRoot;
-        standRoot = new GameObject("DumbbellStand").transform;
+        standRoot = new GameObject("StoneStand").transform;
         standRoot.SetParent(rig, false);
-        Color frame = new(0.18f, 0.19f, 0.21f), black = new(0.08f, 0.08f, 0.09f), steel = new(0.6f, 0.6f, 0.62f);
+        Color frame = new(0.18f, 0.19f, 0.21f);
         Part(PrimitiveType.Cube, standRoot, new Vector3(0, 0.78f, 0), new Vector3(0.7f, 0.03f, 0.28f), frame);
         foreach (float x in new[] { -0.3f, 0.3f }) Part(PrimitiveType.Cube, standRoot, new Vector3(x, 0.39f, 0), new Vector3(0.04f, 0.78f, 0.04f), frame);
 
         for (int i = 0; i < 3; i++)
         {
-            var db = new GameObject($"Dumbbell{Masses[i]}kg").transform;
-            float d = HeadSize[i], half = 0.1f + d * 0.25f;
-            Part(PrimitiveType.Cylinder, db, Vector3.zero, new Vector3(0.03f, half + 0.03f, 0.03f), steel);                // handle along local y
-            Part(PrimitiveType.Cylinder, db, new Vector3(0, half, 0), new Vector3(d, 0.03f + d * 0.1f, d), black);        // heads
-            Part(PrimitiveType.Cylinder, db, new Vector3(0, -half, 0), new Vector3(d, 0.03f + d * 0.1f, d), black);
-            slotLocal[i] = new Vector3(-0.22f + i * 0.22f, 0.8f + d / 2f, 0);
-            db.SetParent(standRoot, false);
-            bells[i] = db;
+            var st = new GameObject($"Stone{Masses[i]}kg").transform;
+            float d = StoneSize[i];
+            // A slightly flattened, lumpy sphere reads as a river stone.
+            stoneParts[i] = new[]
+            {
+                Part(PrimitiveType.Sphere, st, Vector3.zero, new Vector3(d, d * 0.82f, d * 0.93f), StoneColour[i]),
+                Part(PrimitiveType.Sphere, st, new Vector3(d * 0.18f, d * 0.12f, -d * 0.1f), new Vector3(d * 0.6f, d * 0.5f, d * 0.6f), StoneColour[i]),
+            };
+            slotLocal[i] = new Vector3(-0.22f + i * 0.22f, 0.795f + d * 0.41f, 0);
+            st.SetParent(standRoot, false);
+            bells[i] = st;
             PutBack(i);
 
             var label = new GameObject("Label").AddComponent<TextMesh>();
@@ -59,12 +66,13 @@ public class DumbbellStand : MonoBehaviour
         }
         standRoot.gameObject.SetActive(false);
 
-        // A simple fist around the handle, so you see YOUR hand being pulled down by the weight.
+        // A simple fist gripping the stone from above, so you see YOUR hand being pulled down by the weight.
         fist = new GameObject("Fist").transform;
         Color skin = new(0.87f, 0.68f, 0.55f);
-        Part(PrimitiveType.Cube, fist, new Vector3(0.02f, 0, 0), new Vector3(0.09f, 0.1f, 0.08f), skin);   // knuckles around the handle
-        Part(PrimitiveType.Cube, fist, new Vector3(-0.03f, 0.03f, 0.03f), new Vector3(0.03f, 0.06f, 0.03f), skin); // thumb
-        Part(PrimitiveType.Cube, fist, new Vector3(0.06f, 0, -0.07f), new Vector3(0.06f, 0.08f, 0.14f), skin); // back of the hand / wrist
+        Part(PrimitiveType.Cube, fist, new Vector3(0f, 0.025f, 0f), new Vector3(0.085f, 0.045f, 0.09f), skin);      // palm and knuckles on top
+        Part(PrimitiveType.Cube, fist, new Vector3(0f, -0.01f, 0.045f), new Vector3(0.08f, 0.05f, 0.025f), skin);   // fingers over the front
+        Part(PrimitiveType.Cube, fist, new Vector3(-0.045f, -0.005f, 0f), new Vector3(0.022f, 0.045f, 0.05f), skin); // thumb on the side
+        Part(PrimitiveType.Cube, fist, new Vector3(0f, 0.03f, -0.07f), new Vector3(0.07f, 0.04f, 0.08f), skin);     // back of the hand, wrist
         fist.gameObject.SetActive(false);
     }
 
@@ -118,33 +126,40 @@ public class DumbbellStand : MonoBehaviour
         stone.maxGap = MaxGap[i];
         stone.SetVisible(false);
         fist.SetParent(bells[i], false);
+        fist.localPosition = new Vector3(0f, StoneSize[i] * 0.42f, 0f); // on top of the stone
+        fist.localRotation = Quaternion.identity;
         fist.gameObject.SetActive(true);
         stone.Buzz(0.3f + 0.07f * i, 0.15f);
     }
 
-    // The held dumbbell follows the (sagging, lagging) stone, with its handle through your fist.
+    // The held stone follows the (sagging, lagging) weight point, turned like your hand, and glows as power fills.
     public void UpdateHeld(Transform hand, StoneCharger stone)
     {
         if (HeldIndex < 0) return;
         var b = bells[HeldIndex];
         b.position = stone.VisualPosition;
-        b.rotation = stone.VisualRotation * Quaternion.Euler(40f, 0f, 0f); // the drawn hand (elbow-angle cue) or the real one
+        b.rotation = stone.VisualRotation;
+        Color c = Color.Lerp(StoneColour[HeldIndex], new Color(1f, 0.45f, 0.1f), 0.85f * Mathf.Clamp01(stone.Fill));
+        foreach (Renderer r in stoneParts[HeldIndex]) r.material.color = c;
     }
 
     void PutBack(int i)
     {
         bells[i].SetParent(standRoot, false);
         bells[i].localPosition = slotLocal[i];
-        bells[i].localRotation = Quaternion.Euler(90f, 0f, 0f); // lying down, handle pointing at you
+        bells[i].localRotation = Quaternion.identity;
+        if (stoneParts[i] != null) foreach (Renderer r in stoneParts[i]) r.material.color = StoneColour[i];
     }
 
-    static void Part(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Color c)
+    static Renderer Part(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Color c)
     {
         var go = GameObject.CreatePrimitive(type);
         Destroy(go.GetComponent<Collider>());
         go.transform.SetParent(parent, false);
         go.transform.localPosition = pos;
         go.transform.localScale = scale;
-        go.GetComponent<Renderer>().material.color = c;
+        var r = go.GetComponent<Renderer>();
+        r.material.color = c;
+        return r;
     }
 }

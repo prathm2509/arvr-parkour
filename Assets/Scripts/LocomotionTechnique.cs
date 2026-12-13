@@ -161,7 +161,6 @@ public class LocomotionTechnique : MonoBehaviour
     ComfortVignette vignette;
     GhostRace ghost;
     RowingMonitor monitor;
-    ArmModel arm;
     Transform hiddenModelHand;                 // the hand whose controller model is hidden behind the drawn arm
     readonly List<Renderer> hiddenModel = new();
     bool modeArmed = true;
@@ -182,6 +181,9 @@ public class LocomotionTechnique : MonoBehaviour
     Vector3 slingAnchorLocal;   // ...stored in rig space
     Vector3 startPosition, standAnchorLocal, groundNormal = Vector3.up, rowVelocity;
     LineRenderer arcLine, bandLine;
+    Transform slingshot;                                  // the Y-shaped slingshot shown while you aim (13 Dec late)
+    readonly Transform[] prongTips = new Transform[2];
+    readonly LineRenderer[] slingBands = new LineRenderer[2];
     AudioSource windSource, impactSource;
     AudioClip thud;
     float landTime = -10f;
@@ -221,11 +223,12 @@ public class LocomotionTechnique : MonoBehaviour
         stone.rumbleWhileLifting = true;
 
         // The estimated arm for the elbow-angle weight cue (inverse kinematics; the professor's suggestion, 11 Dec).
-        arm = GetComponent<ArmModel>();
-        if (arm == null) arm = gameObject.AddComponent<ArmModel>();
-        arm.Init(transform, hmd.transform);
-        arm.SetHand(stoneHand, stoneCtrl == rightController);
-        stone.arm = arm;
+        // 13 Dec late, the developer: "remove the entire arm, I only want the fist", and count curls the old way. With
+        // the drawn arm, every curl also had to pass a "too fast" check against the arm's lag, so curls made without
+        // watching the weight were refused. Now the weight is shown by the hand sag and lag (a drawn fist holds the
+        // stone) and curls are counted with the plain validated rule (CurlCounter: 35 of 35 in the gym test).
+        stone.weightCue = StoneCharger.WeightCue.HandSag;
+        stone.arm = null;
 
         row = GetComponent<StoneRow>();
         if (row == null) row = gameObject.AddComponent<StoneRow>();
@@ -352,6 +355,7 @@ public class LocomotionTechnique : MonoBehaviour
         MakeSounds();
         arcLine = MakeLine("AimArc", 0.025f, new Color(1f, 0.85f, 0.3f));
         bandLine = MakeLine("SlingBand", 0.008f, new Color(0.95f, 0.95f, 0.95f));
+        MakeSlingshot();
         landingMarker = GameObject.CreatePrimitive(PrimitiveType.Cylinder).transform;
         landingMarker.name = "LandingMarker";
         Destroy(landingMarker.GetComponent<Collider>());
@@ -603,11 +607,12 @@ public class LocomotionTechnique : MonoBehaviour
     // hand the results to the course's record (it prints the part sums divided by 5 as averages).
     // While you hold the dumbbell with the elbow-angle cue, draw the estimated arm and hide that hand's controller
     // model, so the drawn (lagging) arm reads as yours. At a station or with the hand-sag cue, the controller shows.
+    // The drawn fist holding the stone stands in for your stone hand, so that hand's controller model is hidden while
+    // you hold the stone (the fist sags and lags with the weight; you see your hand being pulled down).
     void UpdateArmVisuals()
     {
-        bool showArm = picked && !StationActive && stone.UsesArm;
-        arm.SetVisible(showArm);
-        Transform want = showArm ? stoneHand : null;
+        bool showFist = picked && !StationActive;
+        Transform want = showFist ? stoneHand : null;
         if (want == hiddenModelHand) return;
         foreach (Renderer r in hiddenModel) if (r != null) r.enabled = true;
         hiddenModel.Clear();
@@ -640,7 +645,7 @@ public class LocomotionTechnique : MonoBehaviour
         stone.rumbleAmplitude = stand.RumbleAmplitude;
         hideStandAt = Time.time + 0.6f;
         hud.OnPick(stone.mass);
-        hud.Flash($"{stone.mass:0} kg   |   hold A or X = BRAKE / cancel sling", 4f);
+        hud.Flash($"{stone.mass:0} kg stone   |   hold a TRIGGER = brake", 4f);
     }
 
     // Uphill heavier, downhill lighter: the slope of the ground in the direction you're moving
@@ -719,7 +724,6 @@ public class LocomotionTechnique : MonoBehaviour
         AssignHands(want);
         hoop.SetHand(stoneHand, stoneCtrl);
         stone.SetHand(stoneHand, stoneCtrl);
-        arm.SetHand(stoneHand, stoneCtrl == rightController);
     }
 
     void AssignHands(OVRInput.Controller stoneController)
@@ -1040,25 +1044,17 @@ public class LocomotionTechnique : MonoBehaviour
             float v = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, c).y;
             if (Mathf.Abs(v) > Mathf.Abs(y)) y = v;
         }
-        if (modeArmed && y > 0.8f)
-        {
-            // Flick up: switch how the weight is shown (elbow angle of the drawn arm, or the hand-position sag).
-            modeArmed = false;
-            var cue = stone.weightCue == StoneCharger.WeightCue.ElbowAngle ? StoneCharger.WeightCue.HandSag : StoneCharger.WeightCue.ElbowAngle;
-            stone.SetWeightCue(cue);
-            hud.Flash(cue == StoneCharger.WeightCue.ElbowAngle ? "weight shown by: ELBOW ANGLE (the arm lags)" : "weight shown by: HAND SAG", 2.5f);
-            hud.Log("weight_cue", (int)cue);
-        }
-        else if (modeArmed && y < -0.8f)
+        // (Flick up used to switch to the drawn arm's elbow-angle cue; the arm is gone since 13 Dec late.)
+        if (modeArmed && y < -0.8f)
         {
             modeArmed = false;
             var next = (StoneCharger.FatigueMode)(((int)stone.fatigueMode + 1) % 3);
             stone.SetFatigueMode(next);
             hud.Flash(next switch
             {
-                StoneCharger.FatigueMode.EaseWhenTired => "dumbbell: gets LIGHTER as you tire",
-                StoneCharger.FatigueMode.HeavierWhenTired => "dumbbell: gets HEAVIER as you tire",
-                _ => "dumbbell: fatigue reaction OFF",
+                StoneCharger.FatigueMode.EaseWhenTired => "stone: gets LIGHTER as you tire",
+                StoneCharger.FatigueMode.HeavierWhenTired => "stone: gets HEAVIER as you tire",
+                _ => "stone: fatigue reaction OFF",
             }, 2.5f);
             hud.Log("fatigue_mode", (int)next);
         }
@@ -1176,9 +1172,7 @@ public class LocomotionTechnique : MonoBehaviour
 
     void DrawAim(Vector3 pull)
     {
-        bandLine.enabled = true;
-        bandLine.SetPosition(0, forkIsAnchor ? transform.TransformPoint(slingAnchorLocal) : forkHand.position);
-        bandLine.SetPosition(1, stoneHand.position);
+        DrawSlingshot();
 
         if (!TryGetLaunch(pull, out Vector3 v, out _))
         {
@@ -1224,6 +1218,61 @@ public class LocomotionTechnique : MonoBehaviour
         if (arcLine) arcLine.enabled = false;
         if (bandLine) bandLine.enabled = false;
         if (landingMarker) landingMarker.gameObject.SetActive(false);
+        if (slingshot) slingshot.gameObject.SetActive(false);
+        foreach (LineRenderer b in slingBands) if (b) b.enabled = false;
+    }
+
+    // A wooden Y-shaped slingshot (13 Dec late, the developer: "whenever I pull the trigger, a slingshot should
+    // appear"). It stands where you pressed the trigger, facing the way you'll fly, and two rubber bands run from its
+    // prongs to the stone in your hand.
+    void MakeSlingshot()
+    {
+        slingshot = new GameObject("Slingshot").transform;
+        Color wood = new(0.45f, 0.28f, 0.14f);
+        SlingPart(PrimitiveType.Cylinder, new Vector3(0f, -0.07f, 0f), Quaternion.identity, new Vector3(0.025f, 0.06f, 0.025f), wood); // handle
+        SlingPart(PrimitiveType.Sphere, Vector3.zero, Quaternion.identity, Vector3.one * 0.035f, wood);                                 // fork
+        for (int s = 0; s < 2; s++)
+        {
+            float side = s == 0 ? -1f : 1f;
+            Quaternion tilt = Quaternion.Euler(0f, 0f, -side * 28f); // each prong leans outwards
+            SlingPart(PrimitiveType.Cylinder, tilt * new Vector3(0f, 0.05f, 0f), tilt, new Vector3(0.02f, 0.05f, 0.02f), wood);
+            var tip = new GameObject("ProngTip").transform;
+            tip.SetParent(slingshot, false);
+            tip.localPosition = tilt * new Vector3(0f, 0.1f, 0f);
+            prongTips[s] = tip;
+            slingBands[s] = MakeLine("SlingRubber", 0.008f, new Color(0.6f, 0.12f, 0.08f));
+            slingBands[s].enabled = false;
+        }
+        slingshot.gameObject.SetActive(false);
+    }
+
+    void SlingPart(PrimitiveType type, Vector3 pos, Quaternion rot, Vector3 scale, Color c)
+    {
+        var go = GameObject.CreatePrimitive(type);
+        Destroy(go.GetComponent<Collider>());
+        go.transform.SetParent(slingshot, false);
+        go.transform.localPosition = pos;
+        go.transform.localRotation = rot;
+        go.transform.localScale = scale;
+        go.GetComponent<Renderer>().material.color = c;
+    }
+
+    void DrawSlingshot()
+    {
+        Vector3 fork = forkIsAnchor ? transform.TransformPoint(slingAnchorLocal) : forkHand.position;
+        Vector3 pouch = stone.VisualPosition; // the (sagging) stone in your hand sits in the bands
+        Vector3 aim = fork - pouch;           // you fly the way the bands would shoot the stone
+        Vector3 flat = new(aim.x, 0f, aim.z);
+        if (flat.sqrMagnitude < 1e-4f) flat = hmd.transform.forward;
+        Quaternion rot = Quaternion.LookRotation(flat.normalized, Vector3.up);
+        slingshot.gameObject.SetActive(true);
+        slingshot.SetPositionAndRotation(fork - rot * new Vector3(0f, 0.09f, 0f), rot); // prong tips around your press point
+        for (int s = 0; s < 2; s++)
+        {
+            slingBands[s].enabled = true;
+            slingBands[s].SetPosition(0, prongTips[s].position);
+            slingBands[s].SetPosition(1, pouch);
+        }
     }
 
     static LineRenderer MakeLine(string name, float width, Color color)

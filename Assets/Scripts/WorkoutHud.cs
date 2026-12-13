@@ -167,7 +167,7 @@ public class WorkoutHud : MonoBehaviour
     string LiveText()
     {
         if (!picked)
-            return $"{Key}PICK A DUMBBELL</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
+            return $"{Key}PICK A STONE</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
 
         if (mode == "station")
             return $"{Key}{StationTitle}</color>  (each {(StationTitle == "BASKETBALL" ? "basket" : "lock")}: +25% power)\n" +
@@ -180,7 +180,7 @@ public class WorkoutHud : MonoBehaviour
             return $"{Key}GRIP</color> + pull to chest: row\n" +
                    $"hold a {Key}TRIGGER</color> (or A/X): brake\n" +
                    $"{Key}CURL</color> (no buttons): power\n" +
-                   $"dumbbell {Key}TRIGGER</color>, pull back, let go: sling (needs power)";
+                   $"stone hand {Key}TRIGGER</color>: a slingshot appears, pull back, let go (needs power)";
 
         int filled = Mathf.RoundToInt(Mathf.Clamp01(stone.Fill) * 12f);
         string bar = new string('|', filled) + new string('.', 12 - filled);
