@@ -18,7 +18,8 @@ Charts are inline SVG (sharp at any size); hover a point for its value. Colours:
 """
 import csv, datetime as dt, glob, html, math, os, statistics as st, subprocess, sys, time, webbrowser
 
-ARVR = r"C:\Users\DELL\Desktop\ARVR"
+# The folder above this repository (it holds playtest_logs/ and dashboard/); override with the ARVR_DIR variable.
+ARVR = os.environ.get("ARVR_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOGS = os.path.join(ARVR, "playtest_logs")
 OUT_DIR = os.path.join(ARVR, "dashboard")
 OUT = os.path.join(OUT_DIR, "index.html")
