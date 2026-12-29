@@ -4,7 +4,8 @@ using UnityEngine;
 // What your rowing does to the snow, right now (29 Dec 2026): every pull throws lumps and powder to both sides, a harder
 // pull throws more, and at speed the bow keeps spraying. Snow also drops off trees when the ground under them thaws, and
 // landing in deep snow kicks up a ring of it. With sounds: a crunch per pull and a rushing plough.
-// Comfort: everything starts at your sides (never in front of your face), flies outwards and stays below about 1.1 m (lighter gravity, so you have time to see it).
+// Comfort: everything starts at your sides (never in front of your face), flies outwards and stays at least belowHead
+// (0.5 m) under your eyes, also when you squat under an ice beam (29 Dec: before, it reached 11 cm above squatting eyes).
 // Speed on the headset: most of it is solid little lumps, which are cheap; the see-through powder is kept to a few dozen.
 // Thaw adds this component and calls Tick every frame.
 public class SnowSpray : MonoBehaviour
@@ -15,12 +16,19 @@ public class SnowSpray : MonoBehaviour
     public float pullRate = 110f;
     [Tooltip("Share of see-through powder puffs per lump. Lower this first if the headset drops frames.")]
     [Range(0f, 1f)] public float powderShare = 0.45f;
+    [Tooltip("Thrown snow stays at least this far below your eyes (m), wherever your head is.")]
+    public float belowHead = 0.5f;
     public int maxLumps = 200;
     public int maxPuffs = 70;
     [Range(0f, 1f)] public float crunchVolume = 0.5f;
     [Range(0f, 1f)] public float ploughVolume = 0.3f;
 
+    const float LumpGravity = 0.55f; // share of real gravity: slower, so you have time to see it
+    const float PuffDrag = 2.2f;
+
     ParticleSystem lumps, puffs;
+    ParticleSystem.Particle[] live;
+    Transform eyes;
     AudioSource voice, rush;
     readonly AudioClip[] crunches = new AudioClip[3];
     float owed;
@@ -34,6 +42,8 @@ public class SnowSpray : MonoBehaviour
 
     public void Init(Shader lumpShader, Texture2D softDot, Transform head, Transform decorations)
     {
+        eyes = head;
+        live = new ParticleSystem.Particle[Mathf.Max(maxLumps, maxPuffs)];
         lumps = MakeLumps(lumpShader);
         puffs = MakePuffs(softDot);
         FindTrees(decorations);
@@ -45,6 +55,8 @@ public class SnowSpray : MonoBehaviour
     // half: half the width of your trench (m). top: snow depth here (m).
     public void Tick(float dt, Vector3 bow, Vector3 dir, float speed, float pull, int pullSide, float snow, float half, float top)
     {
+        KeepLow(lumps);
+        KeepLow(puffs);
         bool pulling = pull > 0.1f;
         float fast = Mathf.InverseLerp(0.8f, 6.5f, speed), hard = Mathf.Clamp01(pull / 1.5f);
         if (snow > 0.12f && speed > 0.4f)
@@ -59,8 +71,9 @@ public class SnowSpray : MonoBehaviour
                 Vector3 go = right * (side * (0.9f + 2.1f * fast) * Random.Range(0.5f, 1.2f))
                            + Vector3.up * ((1.3f + 1.0f * fast + 0.9f * hard) * Random.Range(0.5f, 1f))
                            + dir * (speed * Random.Range(0.3f, 0.65f));
-                Lump(from, go, Random.Range(0.05f, 0.13f) * (1f + 0.4f * hard), 0.9f);
-                if (Random.value < powderShare) Puff(from, go * 0.6f, Random.Range(0.28f, 0.55f));
+                if (from.y > Ceiling) continue; // steep uphill, or a very deep squat: the snow ahead is at eye level itself
+                Lump(from, LowThrow(from, go), Random.Range(0.05f, 0.13f) * (1f + 0.4f * hard), 0.9f);
+                if (Random.value < powderShare) LowPuff(from, go * 0.6f, Random.Range(0.28f, 0.55f));
             }
         }
         else owed = 0f;
@@ -82,8 +95,9 @@ public class SnowSpray : MonoBehaviour
             float a = i / 34f * Mathf.PI * 2f + Random.value * 0.15f;
             Vector3 way = new(Mathf.Cos(a), 0f, Mathf.Sin(a));
             Vector3 from = feet + way * 0.8f + Vector3.up * top * 0.7f;
-            Lump(from, way * Random.Range(1.4f, 2.8f) + Vector3.up * Random.Range(1.2f, 2.4f), Random.Range(0.04f, 0.09f));
-            if (i % 3 == 0) Puff(from, way * 1.3f + Vector3.up * 0.4f, 0.4f);
+            if (from.y > Ceiling) continue;
+            Lump(from, LowThrow(from, way * Random.Range(1.4f, 2.8f) + Vector3.up * Random.Range(1.2f, 2.4f)), Random.Range(0.04f, 0.09f));
+            if (i % 3 == 0) LowPuff(from, way * 1.3f + Vector3.up * 0.4f, 0.4f);
         }
         voice.PlayOneShot(crunches[0], crunchVolume);
     }
@@ -97,7 +111,8 @@ public class SnowSpray : MonoBehaviour
             SnowyTree t = trees[nextTree];
             if (t.bare || melt(t.at) < 0.35f) continue;
             t.bare = true;
-            if ((t.at - feet).sqrMagnitude > 900f) continue; // too far away to see it fall
+            float away = new Vector2(t.at.x - feet.x, t.at.z - feet.z).magnitude;
+            if (away > 30f || away < 4f + t.radius) continue; // too far away to see it fall, or it would fall past your face
             for (int i = 0; i < 12; i++)
             {
                 Vector2 r = Random.insideUnitCircle * t.radius;
@@ -106,6 +121,52 @@ public class SnowSpray : MonoBehaviour
                 if (i % 4 == 0) Puff(from, new Vector3(r.x * 0.3f, -0.8f, r.y * 0.3f), 0.7f);
             }
         }
+    }
+
+    // The highest snow may go now (world height), with a little to spare because a squat is quick.
+    const float Spare = 0.1f;
+    float Ceiling => eyes.position.y - belowHead - Spare;
+
+    // The same throw, but no steeper than what peaks at the ceiling.
+    Vector3 LowThrow(Vector3 from, Vector3 velocity)
+    {
+        float room = Mathf.Max(0f, Ceiling - from.y - 0.09f); // 0.09: half of the biggest lump
+        velocity.y = Mathf.Min(velocity.y, Mathf.Sqrt(2f * -Physics.gravity.y * LumpGravity * room));
+        return velocity;
+    }
+
+    // Powder grows while it rises, so its top edge counts, and air drag stops it after about velocity / drag metres.
+    void LowPuff(Vector3 from, Vector3 velocity, float size)
+    {
+        float room = Mathf.Max(0f, Ceiling - from.y - size * 0.85f);
+        velocity.y = Mathf.Min(velocity.y, room * PuffDrag);
+        Puff(from, velocity, size);
+    }
+
+    // You may squat while snow is already in the air: near you, what gets too high is pushed down, and what is still
+    // too high then (or falls from a tree you've just reached) disappears.
+    void KeepLow(ParticleSystem ps)
+    {
+        int n = ps.GetParticles(live);
+        float ceiling = Ceiling;
+        bool changed = false;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 p = live[i].position;
+            float top = p.y + live[i].GetCurrentSize(ps) * 0.5f;
+            if (top <= ceiling) continue;
+            float dx = p.x - eyes.position.x, dz = p.z - eyes.position.z;
+            if (dx * dx + dz * dz > 16f) continue;
+            if (top > ceiling + Spare) live[i].remainingLifetime = 0f;
+            else
+            {
+                Vector3 v = live[i].velocity;
+                v.y = Mathf.Min(v.y, -1.8f);
+                live[i].velocity = v;
+            }
+            changed = true;
+        }
+        if (changed) ps.SetParticles(live, n);
     }
 
     void Lump(Vector3 from, Vector3 velocity, float size, float life = 1.0f)
@@ -151,7 +212,7 @@ public class SnowSpray : MonoBehaviour
 
     ParticleSystem MakeLumps(Shader shader)
     {
-        ParticleSystem ps = NewSystem("SnowLumps", maxLumps, 0.55f);
+        ParticleSystem ps = NewSystem("SnowLumps", maxLumps, LumpGravity);
         var main = ps.main;
         main.startRotation3D = true;
         var size = ps.sizeOverLifetime;
@@ -184,7 +245,7 @@ public class SnowSpray : MonoBehaviour
         var drag = ps.limitVelocityOverLifetime;
         drag.enabled = true;
         drag.limit = 100f;
-        drag.drag = 2.2f;
+        drag.drag = PuffDrag;
         var r = ps.GetComponent<ParticleSystemRenderer>();
         r.material = new Material(Shader.Find("Sprites/Default")) { mainTexture = softDot };
         r.maxParticleSize = 0.35f; // never fills the view, even up close
