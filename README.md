@@ -31,7 +31,7 @@ It's built on the course sandbox of *Interaction in Virtual and Augmented Realit
 
 From the headset and the two controllers alone, with no extra sensors:
 
-- **Rowing:** a gripped hand moves toward the body. Each pull adds speed, and you glide.
+- **Rowing:** a gripped hand moves backwards, opposite to the way you face. Each pull adds speed, and you glide.
 - **Squat:** the eyes go below 80% of standing height and come back above 92%.
 - **Real jump:** the eyes rise more than 7 cm above standing height, quickly.
 - **Punch:** the stone hand moves forward at 4 m/s or more. Rowing swings stayed under about 2.5 m/s in a recorded run.
@@ -59,7 +59,7 @@ The stone's weight is only *shown*: it hangs below your real hand and trails beh
 | `WorkoutPlan.cs`, `WorkoutMenu.cs` | Routines and rounds; the menu, rest and result screens |
 | `ObstacleRules.cs` | Where obstacles stand and what counts, squat, jump and punch detection (no scene objects, so it can be tested) |
 | `ObstacleCourse.cs` | Draws the obstacles, raises and shatters them, holds you at solid walls |
-| `StoneRow.cs` | Rowing |
+| `StoneRow.cs`, `RowRule.cs` | Rowing; what counts as a pull |
 | `StoneStand.cs`, `StoneCharger.cs`, `CurlCounter.cs` | The stones, their felt weight, curls and power |
 | `PinStation.cs` | Lock the T, corner by corner |
 | `PushupCounter.cs` | Counts push-ups (not used yet) |

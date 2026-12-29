@@ -8,7 +8,7 @@ using UnityEngine;
 public class StoneRow : MonoBehaviour
 {
     [Header("Stroke detection")]
-    [Tooltip("A gripped hand starts counting as a pull once it moves toward your body faster than this (m/s).")]
+    [Tooltip("A gripped hand starts counting as a pull once it moves backwards faster than this (m/s).")]
     public float startPullSpeed = 0.35f;
     [Tooltip("It stops counting when it slows below this (m/s).")]
     public float stopPullSpeed = 0.15f;
@@ -73,6 +73,7 @@ public class StoneRow : MonoBehaviour
     readonly Hand[] hands = { new Hand(), new Hand() };
     Transform rig, head;
     bool inStroke;
+    Vector3 facing;         // the way you face, in the room
     Vector3 pendingLocal;   // push not yet turned into speed (fed in smoothly)
     float strokeTravel, quietTime, lastStrokeStart = -100f, lastPullTime = -100f;
 
@@ -104,7 +105,7 @@ public class StoneRow : MonoBehaviour
     {
         if (rig == null) return Vector3.zero;
         dt = Mathf.Clamp(dt, 1e-4f, 0.05f);
-        Vector3 headLocal = rig.InverseTransformPoint(head.position);
+        facing = RowRule.Facing(facing, rig.InverseTransformDirection(head.forward), dt);
         Vector3 sum = Vector3.zero;
         int n = 0;
 
@@ -129,11 +130,9 @@ public class StoneRow : MonoBehaviour
             h.prev = local;
             h.vel = Vector3.Lerp(h.vel, raw, 1f - Mathf.Exp(-dt / 0.04f)); // light smoothing
 
-            // Only the horizontal part counts, and only while the hand moves toward the body.
+            // Only the horizontal part counts, and only while the hand moves backwards (RowRule).
             Vector3 flat = new(h.vel.x, 0f, h.vel.z);
-            Vector3 toBody = new(headLocal.x - local.x, 0f, headLocal.z - local.z);
-            float pull = toBody.sqrMagnitude > 0.0025f ? Vector3.Dot(flat, toBody.normalized) : 0f;
-            h.pulling = pullsAllowed && !frozen && h.grip && (h.pulling ? pull > stopPullSpeed : pull > startPullSpeed);
+            h.pulling = pullsAllowed && !frozen && h.grip && RowRule.Pulls(flat, facing, h.pulling, startPullSpeed, stopPullSpeed);
             if (h.pulling) { sum += flat; n++; }
         }
 
@@ -231,7 +230,7 @@ public class StoneRow : MonoBehaviour
             else
             {
                 quietTime += dt;
-                if (quietTime > 0.15f)
+                if (quietTime > 0.08f) // quick strokes come back within 0.15 s
                 {
                     inStroke = false;
                     if (strokeTravel >= minStrokeHandTravel)

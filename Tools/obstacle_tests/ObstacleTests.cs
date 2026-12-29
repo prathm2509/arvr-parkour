@@ -87,6 +87,7 @@ static class ObstacleTests
         Check(st.Now == 0 && st.Best == 2, "a long stop breaks the streak, the best stays");
 
         SquatsAndJumps();
+        Rowing();
         Layout();
 
         // Real recorded runs, replayed: the player isn't dodging, so nothing should be cleared by accident.
@@ -114,6 +115,53 @@ static class ObstacleTests
             at = height;
         }
         return (squats, jumps);
+    }
+
+    // How far you get with these strokes (metres in front of the head, one value every `step` seconds, both hands gripping all the
+    // time), with StoneRow's own numbers for push and glide. `old`: the rule until 29 Dec ("toward the head"), for comparison.
+    static float Row(float[] hand, float step, float look, bool old, out float slowest)
+    {
+        const float dt = 1 / 72f;
+        float x = 0f, v = 0f, pending = 0f, before = hand[0], speed = 0f; bool pulling = false; slowest = 99f;
+        Vector3 facing = Vector3.forward, eyes = new(Mathf.Sin(look * Mathf.Deg2Rad), 0f, Mathf.Cos(look * Mathf.Deg2Rad));
+        for (float t = dt; t < (hand.Length - 1) * step; t += dt)
+        {
+            int i = (int)(t / step); float k = t / step - i;
+            float at = Mathf.Lerp(hand[i], hand[Math.Min(i + 1, hand.Length - 1)], 0.5f - 0.5f * Mathf.Cos(Mathf.PI * k));
+            speed = Mathf.Lerp(speed, (at - before) / dt, 1f - Mathf.Exp(-dt / 0.04f)); before = at;
+            if (t < 1f) facing = RowRule.Facing(facing, eyes, dt); // a glance of one second
+            else facing = RowRule.Facing(facing, Vector3.forward, dt);
+            pulling = old ? Mathf.Abs(at) > 0.05f && -Mathf.Sign(at) * speed > (pulling ? 0.15f : 0.35f)
+                          : RowRule.Pulls(new Vector3(0f, 0f, speed), facing, pulling, 0.35f, 0.15f);
+            if (pulling) pending += -speed * 5f * 1.3f * dt;
+            float feed = pending * (1f - Mathf.Exp(-dt / 0.25f)); v += feed; pending -= feed;
+            v = Mathf.Clamp(v * Mathf.Exp(-dt / 3.5f), -6.5f, 6.5f);
+            x += v * dt; slowest = Mathf.Min(slowest, v);
+        }
+        return x;
+    }
+
+    static void Rowing()
+    {
+        // The strokes with which the player was pushed back in the run of 29 Dec, 23:01: quick, short, ending behind the head.
+        float[] left = { -0.03f, -0.02f, 0.22f, -0.01f, -0.04f, 0.20f, -0.03f, -0.03f, 0.21f, -0.02f, -0.04f, 0.20f, -0.01f, -0.05f, 0.18f, 0.00f, -0.08f, 0.18f, -0.00f, -0.06f, 0.18f, -0.02f, -0.10f, 0.08f, 0.16f };
+        float[] right = { -0.12f, -0.07f, 0.15f, -0.09f, -0.08f, 0.12f, -0.13f, -0.10f, 0.12f, -0.12f, -0.09f, 0.10f, -0.14f, -0.11f, 0.10f, -0.08f, -0.11f, 0.11f, -0.10f, -0.12f, 0.11f, -0.08f, -0.17f, 0.03f, 0.10f };
+        const float step = 0.1111f;
+        foreach (var (name, hand) in new[] { ("left", left), ("right", right) })
+        {
+            float was = Row(hand, step, 0f, true, out float worst), now = Row(hand, step, 0f, false, out float slowest);
+            Console.WriteLine($"  the player's own strokes, {name} hand, {(hand.Length - 1) * step:0.0} s: old rule {was:0.0} m (slowest {worst:0.0} m/s), new rule {now:0.0} m");
+            Check(now > 5f, $"short strokes behind the head carry you forward ({now:0.0} m)");
+            Check(slowest >= 0f, $"and never backwards ({slowest:0.0} m/s)");
+            Check(now > was + 1f, "and further than with the old rule");
+        }
+        // Long normal strokes in front of the body: both rules agree, and a glance to the side changes little.
+        var normal = new float[60];
+        for (int i = 0; i < normal.Length; i++) normal[i] = 0.35f + 0.22f * Mathf.Cos(i * 0.1f / 1.6f * 2f * Mathf.PI);
+        float o = Row(normal, 0.1f, 0f, true, out _), n = Row(normal, 0.1f, 0f, false, out _), glance = Row(normal, 0.1f, 60f, false, out _);
+        Check(Mathf.Abs(o - n) < 0.05f * o, $"normal rowing feels the same as before ({o:0.0} m and {n:0.0} m)");
+        Check(glance > 0.8f * n, $"looking 60 degrees to the side for a second barely slows you ({glance:0.0} of {n:0.0} m)");
+        Check(!RowRule.Pulls(Vector3.forward * 3f, Vector3.forward, true, 0.35f, 0.15f), "a hand moving forward is never a pull, wherever it is");
     }
 
     static void SquatsAndJumps()

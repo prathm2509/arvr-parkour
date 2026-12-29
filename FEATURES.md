@@ -1,6 +1,6 @@
 # What this game has
 
-One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 29 December 2026, version 28.)
+One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 29 December 2026, version 29.)
 
 ## The idea in one sentence
 
@@ -29,7 +29,7 @@ Every round puts the obstacles closer together. Depending on the routine, it als
 
 | You do | What happens | How the game knows |
 |---|---|---|
-| **Row:** hold the grip, pull to your chest | You glide forward like a boat | The controllers move toward your body |
+| **Row:** hold the grip, pull to your chest | You glide forward like a boat | A controller moves backwards while you hold its grip |
 | **Squat** | You pass under a beam, and charge your next jump | Your head goes down and comes back up |
 | **Really jump** | You fly over a high wall. More squats before it = more walls | Your head goes above standing height, quickly |
 | **Lean** | You pass through the gap in a wall | Where your head is |
@@ -77,7 +77,7 @@ At each of the three stations you lock a T-shaped object into place, corner by c
 |---|---|
 | Grip | Row (with a pull). At a station: hold the T |
 | Index trigger | Brake. Stone hand, with power: slingshot. In the menu: press a button. At a station: lock a corner |
-| A or X | Stop: brake, cancel the slingshot, drop out of a flight, skip a station |
+| A or X | In the menu: press a button. Otherwise stop: brake, cancel the slingshot, drop out of a flight, skip a station |
 | B or Y | Back to the start of this part |
 | Thumbstick left / right | Turn |
 

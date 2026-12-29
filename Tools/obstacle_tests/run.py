@@ -12,7 +12,7 @@ refs = [UNITY] + [f for f in glob.glob(os.path.join(CORE, "*.dll")) if os.path.b
                   and "Native" not in f]
 rsp = os.path.join(out, "a.rsp")
 open(rsp, "w").write("\n".join(["/nologo", "/nowarn:CS2023", "/langversion:latest", "/nostdlib", f'/out:"{exe}"'] + [f'/r:"{r}"' for r in refs] +
-    [f'"{os.path.join(HERE, "ObstacleTests.cs")}"', f'"{os.path.join(HERE, "..", "..", "Assets", "Scripts", "ObstacleRules.cs")}"', f'"{os.path.join(HERE, "..", "..", "Assets", "Scripts", "WorkoutPlan.cs")}"']))
+    [f'"{os.path.join(HERE, "ObstacleTests.cs")}"', f'"{os.path.join(HERE, "..", "..", "Assets", "Scripts", "ObstacleRules.cs")}"', f'"{os.path.join(HERE, "..", "..", "Assets", "Scripts", "WorkoutPlan.cs")}"', f'"{os.path.join(HERE, "..", "..", "Assets", "Scripts", "RowRule.cs")}"']))
 if subprocess.run([DOTNET, os.path.join(U, "DotNetSdkRoslyn", "csc.dll"), "@" + rsp]).returncode: sys.exit(1)
 for dll in (UNITY, os.path.join(os.path.dirname(UNITY), "UnityEngine.SharedInternalsModule.dll")): shutil.copy(dll, out)
 json.dump({"runtimeOptions": {"tfm": "net6.0", "framework": {"name": "Microsoft.NETCore.App", "version": os.path.basename(CORE)}}},

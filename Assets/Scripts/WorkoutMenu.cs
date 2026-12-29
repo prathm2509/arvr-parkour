@@ -7,7 +7,7 @@ using UnityEngine;
 //   PICK    before the run: a routine, 1 to 3 rounds, START. The stones appear afterwards.
 //   REST    between two rounds: what you did, what gets harder, and a countdown (or GO NOW).
 //   RESULT  after the last round: what you did in all rounds, and NEW WORKOUT.
-// Point with either controller and pull its index trigger, or touch a button with the controller.
+// Point with either controller and pull its index trigger or press A / X, or touch a button with the controller.
 // LocomotionTechnique adds this component, calls Tick every frame and listens to the events. The routines are in WorkoutPlan.
 public class WorkoutMenu : MonoBehaviour
 {
@@ -123,7 +123,9 @@ public class WorkoutMenu : MonoBehaviour
             Button b = At(at);
             if (b != null) now = b;
             float trigger = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, c);
-            bool pressed = trigger > 0.6f || distance < 0.03f; // pulled, or the controller touches the panel
+            // Trigger, or A / X (on 29 Dec the player pressed A 14 times before trying the trigger), or touching the panel.
+            bool button = OVRInput.Get(OVRInput.Button.One, c);
+            bool pressed = trigger > 0.6f || button || distance < 0.03f;
             if (pressed && !held[hand] && b != null)
             {
                 held[hand] = true;
@@ -134,7 +136,7 @@ public class WorkoutMenu : MonoBehaviour
                 b.press();
                 return; // the page may have changed
             }
-            if (trigger < 0.35f && distance > 0.05f) held[hand] = false;
+            if (trigger < 0.35f && !button && distance > 0.05f) held[hand] = false;
         }
         if (now != hovered)
         {
