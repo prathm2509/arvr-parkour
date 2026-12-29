@@ -4,7 +4,7 @@
 //   _BloomMode 0 (flowers):   it grows (with a little pop) once the melt map says the snow there has melted.
 //   _BloomMode 1 (blossoms):  each blossom has its turn (texcoord2.y, 0-1) and opens once _ThawBloom passes it,
 //                             so _ThawBloom = 0.6 means 60% of the blossoms are out.
-// Until then it is shrunk to a point, so nothing is drawn.
+// Until then it is shrunk to a point, so nothing is drawn. Grass and flowers also sway a little (29 Dec).
 Shader "Thaw/Flower"
 {
     Properties
@@ -19,7 +19,7 @@ Shader "Thaw/Flower"
         Cull Off
 
         CGPROGRAM
-        #pragma surface surf Lambert vertex:vert noshadow
+        #pragma surface surf Lambert vertex:vert noshadow noforwardadd nolightmap nodirlightmap nodynlightmap
         #pragma target 3.0
 
         sampler2D _ThawMask;
@@ -52,7 +52,11 @@ Shader "Thaw/Flower"
                 grow = smoothstep(turn, turn + 0.04, _ThawBloom);
             }
             half pop = grow * (1.0 + 0.3 * sin(grow * 3.14159));
-            v.vertex.xyz = basePos + (v.vertex.xyz - basePos) * pop;
+            float3 rel = v.vertex.xyz - basePos;
+            // A light breeze: tips sway a few centimetres, bases stay put.
+            float sway = sin(_Time.y * 1.7 + basePos.x * 0.7 + basePos.z * 0.9) * 0.12 * rel.y * (1.0 - _BloomMode);
+            rel.xz += float2(sway, sway * 0.6);
+            v.vertex.xyz = basePos + rel * pop;
         }
 
         void surf (Input IN, inout SurfaceOutput o)

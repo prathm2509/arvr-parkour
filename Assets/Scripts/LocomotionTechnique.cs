@@ -1210,7 +1210,8 @@ public class LocomotionTechnique : MonoBehaviour
         arcLine.SetPositions(arcPoints.ToArray());
 
         landingMarker.gameObject.SetActive(landed);
-        if (landed) landingMarker.position = landPoint + Vector3.up * 0.02f;
+        // On top of the deep snow, or the marker would be buried.
+        if (landed) landingMarker.position = landPoint + Vector3.up * (0.02f + (thaw != null ? thaw.SnowTop(landPoint) : 0f));
     }
 
     void HideAim()
