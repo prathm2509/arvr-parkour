@@ -22,7 +22,7 @@ public class PinStation : MonoBehaviour
 {
     public int trials = 3;
     [Tooltip("A corner can only be locked within this distance (m) of its spot on the target. Also the score's accuracy " +
-             "scale (lenient on purpose, as in lock and key).")]
+             "scale (lenient on purpose).")]
     public float vertexThreshold = 0.06f;
     public float grabRadius = 0.15f;
     [Tooltip("How close (m) a hand must come to touch UNDO.")]
@@ -37,7 +37,7 @@ public class PinStation : MonoBehaviour
     public float LastRotationError { get; private set; } // degrees
     public event Action<int, bool, float, float> TrialDone; // trial, finished, position error (m), seconds
 
-    // The T's corners in its own coordinates: the two bar ends and the stem's bottom tip (as in LockKeyStation).
+    // The T's corners in its own coordinates: the two bar ends and the stem's bottom tip.
     static readonly Vector3[] Corner = { new(-0.2f, 0.3f, 0f), new(0.2f, 0.3f, 0f), new(0f, -0.15f, 0f) };
     const int Tip = 2;
     static readonly Color Green = new(0.25f, 1f, 0.35f);
@@ -102,7 +102,7 @@ public class PinStation : MonoBehaviour
         root = null;
         lockMarks.Clear();
         hintsOnTarget.Clear();
-        // The course's grab stays off (see LockKeyStation.End: it may hold a reference to a destroyed T).
+        // The course's grab stays off (it may hold a reference to a destroyed T).
         grabs.Clear();
     }
 

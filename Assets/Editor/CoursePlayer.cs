@@ -6,29 +6,18 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-// Pictures of the snow without a headset: opens the course, "rows" a fixed route (slow, then fast) and saves what the
-// player would see, plus a view from behind. Used to check a change on the laptop before anyone puts the headset on.
-// Command line: Unity -batchmode -projectPath <this project> -buildTarget Android -executeMethod SnowPreview.Run -shots <folder>
-// (not -nographics, and no -quit: it closes Unity itself)
-// SnowPreview.RunObstacles plays the whole course with the ice obstacles and the game's real movement code, tries to force its
-// way through a solid wall, takes pictures, and logs what was cleared against what should have been.
-public static class SnowPreview
+// Plays the whole game on the laptop, without a headset: it uses the menu, rides the course with the game's real movement code,
+// squats, leans, punches and jumps, tries to force its way through a solid wall, goes through the rest screen, and saves
+// pictures. It logs what was cleared against what should have been, so a change that breaks something shows up here first.
+// (At every third obstacle it does nothing, to see the hits. It takes curves roughly, so it misses a few wall gaps.)
+//
+// Command line (Unity Hub must be open; not -nographics, and no -quit: it closes Unity itself):
+//   Unity -batchmode -projectPath <this project> -buildTarget Android -executeMethod CoursePlayer.Run
+//         -shots <folder> -routine AllRound|Endurance|Strength|Power -rounds 1|2|3
+public static class CoursePlayer
 {
-    const string Key = "SnowPreview.folder", ObstacleKey = "SnowPreview.obstacles", RoutineKey = "SnowPreview.routine", RoundsKey = "SnowPreview.rounds";
+    const string Key = "CoursePlayer.folder", RoutineKey = "CoursePlayer.routine", RoundsKey = "CoursePlayer.rounds";
     const float Fps = 36f;
-
-    // The first part of the course, along its coins (x, z).
-    static readonly Vector2[] Route =
-    {
-        new(0f, 0f), new(-0.6f, 21.8f), new(-0.6f, 41.4f), new(3f, 52.1f), new(15.3f, 56.1f), new(27.6f, 62.5f),
-        new(29f, 74.7f), new(24.8f, 82.8f), new(15.4f, 85.9f), new(3.1f, 90f), new(-0.7f, 100.1f)
-    };
-
-    // Distance along the route at which to take a picture, and a name.
-    static readonly (float at, string name)[] Shots =
-    {
-        (0.3f, "1_start"), (10f, "2_slow"), (17f, "3_speeding_up"), (30f, "4_fast"), (52f, "5_river"), (70f, "6_hills"), (92f, "7_trees")
-    };
 
     static string folder;
     static LocomotionTechnique loco;
@@ -41,21 +30,14 @@ public static class SnowPreview
     static double wallStart;
     static Camera cam;
 
-    public static void RunObstacles()
-    {
-        SessionState.SetBool(ObstacleKey, true);
-        string[] a = Environment.GetCommandLineArgs();
-        int r = Array.IndexOf(a, "-routine"), n = Array.IndexOf(a, "-rounds");
-        SessionState.SetString(RoutineKey, r >= 0 ? a[r + 1] : "AllRound");
-        SessionState.SetInt(RoundsKey, n >= 0 ? int.Parse(a[n + 1]) : 1);
-        Run();
-    }
-
     public static void Run()
     {
         string[] a = Environment.GetCommandLineArgs();
         int i = Array.IndexOf(a, "-shots");
-        SessionState.SetString(Key, i >= 0 ? a[i + 1] : "Builds/snow_preview");
+        SessionState.SetString(Key, i >= 0 ? a[i + 1] : "Builds/course_player");
+        int r = Array.IndexOf(a, "-routine"), n = Array.IndexOf(a, "-rounds");
+        SessionState.SetString(RoutineKey, r >= 0 ? a[r + 1] : "AllRound");
+        SessionState.SetInt(RoundsKey, n >= 0 ? int.Parse(a[n + 1]) : 1);
         EditorSceneManager.OpenScene("Assets/Scenes/ParkourChallenge.unity", OpenSceneMode.Single);
         EditorApplication.EnterPlaymode();
     }
@@ -72,15 +54,14 @@ public static class SnowPreview
     static void Done(int code)
     {
         SessionState.EraseString(Key);
-        SessionState.EraseBool(ObstacleKey);
         EditorApplication.update -= Tick;
-        Debug.Log("SnowPreview: finished with code " + code);
+        Debug.Log("CoursePlayer: finished with code " + code);
         EditorApplication.Exit(code);
     }
 
     static void Tick()
     {
-        if (EditorApplication.timeSinceStartup - wallStart > 240) { Debug.LogError("SnowPreview: took too long"); Done(2); return; }
+        if (EditorApplication.timeSinceStartup - wallStart > 240) { Debug.LogError("CoursePlayer: took too long"); Done(2); return; }
         if (!EditorApplication.isPlaying) return;
         try { Step(); }
         catch (Exception e) { Debug.LogException(e); Done(3); }
@@ -91,6 +72,7 @@ public static class SnowPreview
     {
         if (Time.frameCount == lastFrame) return; // one step per game frame
         lastFrame = Time.frameCount;
+        AudioListener.volume = 0f; // quiet: the laptop is somebody's
         Time.captureFramerate = (int)Fps;
         if (loco == null)
         {
@@ -113,39 +95,11 @@ public static class SnowPreview
             cam.farClipPlane = 1000f;
             Directory.CreateDirectory(folder);
             started = Time.time;
-            Debug.Log("SnowPreview: thaw active " + (thaw != null && thaw.Active) + ", " + SystemInfo.graphicsDeviceName);
+            Debug.Log("CoursePlayer: thaw active " + (thaw != null && thaw.Active) + ", " + SystemInfo.graphicsDeviceName);
             return;
         }
 
-        if (SessionState.GetBool(ObstacleKey, false)) { StepObstacles(); return; }
-        float dt = 1f / Fps;
-        float speed = s < 1f ? 0.6f : s < 12f ? 2.6f : Mathf.Min(6.2f, 2.6f + (s - 12f) * 0.45f);
-        s += speed * dt;
-        Along(s, out Vector3 p, out Vector3 dir);
-        rig.position = new Vector3(p.x, Ground(p), p.z);
-        rig.rotation = Quaternion.LookRotation(dir);
-        head.position = rig.position + Vector3.up * 1.65f;
-        bool wet = river != null && river.InRiver(rig.position);
-        bool pull = (Time.time - started) % 1f < 0.45f; // one stroke a second
-        Set(row, "pulling", pull);
-        Set(row, "<LastStrokeTime>k__BackingField", Time.time - 0.1f);
-        Set(row, "<PullSpeed>k__BackingField", pull ? 1.3f : 0f);
-        if (thaw != null) thaw.Motion(speed, false, wet);
-
-        if (shot < Shots.Length && s >= Shots[shot].at)
-        {
-            string n = Shots[shot].name;
-            Vector3 eye = rig.position + Vector3.up * 1.65f;
-            Take(n + "_a_eye", eye, Quaternion.LookRotation(dir) * Quaternion.Euler(20f, 0f, 0f));
-            Take(n + "_b_behind", eye - dir * 5f + Vector3.up * 1.8f, Quaternion.LookRotation(dir) * Quaternion.Euler(28f, 0f, 0f));
-            Take(n + "_c_look_back", eye, Quaternion.LookRotation(-dir) * Quaternion.Euler(22f, 0f, 0f));
-            shot++;
-            if (shot == Shots.Length)
-            {
-                Debug.Log($"SnowPreview: thawed {thaw.MeltedPercent:0.0}% of the course after {s:0} m");
-                Done(0);
-            }
-        }
+        Play();
     }
 
     static ObstacleCourse course;
@@ -172,7 +126,7 @@ public static class SnowPreview
     // rowing speed are simulated. It squats, leans and punches (at every third obstacle it does nothing, to see the hits). At the
     // first wall it also tries to force its way through, by rowing and by walking. Then it squats and really jumps, on the pads
     // and in front of any wall it lands at.
-    static void StepObstacles()
+    static void Play()
     {
         const float dt = 1f / Fps;
         if (course == null)
@@ -198,7 +152,7 @@ public static class SnowPreview
                     walls.Add((new Vector3(on.x, SnowCover.PathHeight(on.x, on.y), on.y), f, Vector3.Cross(Vector3.up, f)));
                 }
             if (WorkoutPlan.Round > 1) rig.position += Vector3.forward * 6f;
-            Debug.Log($"SnowPreview: {WorkoutPlan.Chosen} round {WorkoutPlan.Round} of {WorkoutPlan.Rounds}: {ObstacleRules.Total(level)} obstacles");
+            Debug.Log($"CoursePlayer: {WorkoutPlan.Chosen} round {WorkoutPlan.Round} of {WorkoutPlan.Rounds}: {ObstacleRules.Total(level)} obstacles");
         }
         int section = Get<int>(loco, "section");
         if (section > 3)
@@ -217,14 +171,14 @@ public static class SnowPreview
             Vector3 d = feet - walls[k].centre;
             float along = Vector3.Dot(d, walls[k].fwd), across = Vector3.Dot(d, walls[k].right);
             if (Mathf.Abs(across) > 6.5f || Mathf.Abs(along) > 9f) { sideOf.Remove(k); continue; }
-            if (sideOf.TryGetValue(k, out float was) && was < 0f && along >= 0f && d.y < ObstacleRules.HighTop - 0.2f) { through++; Debug.LogError($"SnowPreview: went THROUGH wall {k + 1} at height {d.y:0.0} m"); }
+            if (sideOf.TryGetValue(k, out float was) && was < 0f && along >= 0f && d.y < ObstacleRules.HighTop - 0.2f) { through++; Debug.LogError($"CoursePlayer: went THROUGH wall {k + 1} at height {d.y:0.0} m"); }
             if (along < 0f && d.y < 1f) worst = Mathf.Max(worst, along);
             sideOf[k] = along;
         }
 
         // A station: skip it, as A or X does.
-        var pin = Get<PinStation>(loco, "pin");
-        if (pin.Active) { pin.End(); Call(loco, "FinishHoop"); stations++; }
+        var atStation = Get<PinStation>(loco, "station");
+        if (atStation.Active) { atStation.End(); Call(loco, "FinishStation"); stations++; }
 
         // Where to go: a point on the riders' line 3 m ahead; along the pad's direction in front of a wall.
         Vector2 target = Point(part, me + 3f);
@@ -300,7 +254,7 @@ public static class SnowPreview
 
         stuckClock = Vector2.Distance(flat, lastFlat) > 0.05f || jumpHere || air ? 0f : stuckClock + dt;
         lastFlat = flat;
-        if (stuckClock > 12f) { Debug.LogError($"SnowPreview: stuck at {feet}, part {part}"); Done(5); }
+        if (stuckClock > 12f) { Debug.LogError($"CoursePlayer: stuck at {feet}, part {part}"); Done(5); }
 
         void Shot(string name, float down)
         {
@@ -317,7 +271,7 @@ public static class SnowPreview
         if (menu.Open == WorkoutMenu.Page.None) return;
         pageWait++;
         if (pageWait == 1 && menu.Open != WorkoutMenu.Page.Pick)
-            Debug.Log($"SnowPreview: round {WorkoutPlan.Round}: cleared {Get<int>(course, "cleared")}, hit {Get<int>(course, "hit")}, missed {Get<int>(course, "missed")}, skipped {Get<int>(course, "skipped")}; meant to clear {rides.Count - rides.Count / 3 + walls.Count} of {ObstacleRules.Total(level)}; {jumps} jumps so far, got through a wall {through} times, coins {loco.parkourCounter.coinCount}, time {loco.parkourCounter.timeCounter:0} s");
+            Debug.Log($"CoursePlayer: round {WorkoutPlan.Round}: cleared {Get<int>(course, "cleared")}, hit {Get<int>(course, "hit")}, missed {Get<int>(course, "missed")}, skipped {Get<int>(course, "skipped")}; meant to clear {rides.Count - rides.Count / 3 + walls.Count} of {ObstacleRules.Total(level)}; {jumps} jumps so far, got through a wall {through} times, coins {loco.parkourCounter.coinCount}, time {loco.parkourCounter.timeCounter:0} s");
         string page = $"menu_{menu.Open}_{WorkoutPlan.Round}";
         if (pageWait == 12) { Take(page + "_a", head.position, rig.rotation * Quaternion.Euler(6f, 0f, 0f)); }
         if (menu.Open == WorkoutMenu.Page.Pick && pageWait == 14)
@@ -329,12 +283,12 @@ public static class SnowPreview
         if (pageWait < 26) return;
         pageWait = 0;
         if (menu.Open == WorkoutMenu.Page.Pick) { menu.Begin(); rig.position += Vector3.forward * 6f; }
-        else if (menu.Open == WorkoutMenu.Page.Rest) { Debug.Log($"SnowPreview: rest screen after round {WorkoutPlan.Round}"); menu.GoNow(); }
+        else if (menu.Open == WorkoutMenu.Page.Rest) { Debug.Log($"CoursePlayer: rest screen after round {WorkoutPlan.Round}"); menu.GoNow(); }
         else
         {
             WorkoutPlan.Work w = WorkoutPlan.Total;
-            Debug.Log($"SnowPreview: result screen: {w.squats} squats, {w.jumps} jumps, {w.punches} punches, {w.cleared} of {w.met} cleared, {w.seconds:0} s in {WorkoutPlan.Rounds} rounds");
-            Debug.Log($"SnowPreview: got through a wall {through} times in all");
+            Debug.Log($"CoursePlayer: result screen: {w.squats} squats, {w.jumps} jumps, {w.punches} punches, {w.cleared} of {w.met} cleared, {w.seconds:0} s in {WorkoutPlan.Rounds} rounds");
+            Debug.Log($"CoursePlayer: got through a wall {through} times in all");
             Done(through == 0 ? 0 : 4);
         }
     }
@@ -367,31 +321,6 @@ public static class SnowPreview
     {
         FieldInfo f = o?.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
         if (f != null) f.SetValue(o, value);
-    }
-
-    static void Along(float dist, out Vector3 p, out Vector3 dir)
-    {
-        for (int i = 0; i + 1 < Route.Length; i++)
-        {
-            Vector2 d = Route[i + 1] - Route[i];
-            if (dist <= d.magnitude || i + 2 == Route.Length)
-            {
-                Vector2 q = Route[i] + d.normalized * dist;
-                p = new Vector3(q.x, 0f, q.y);
-                dir = new Vector3(d.x, 0f, d.y).normalized;
-                return;
-            }
-            dist -= d.magnitude;
-        }
-        p = default; dir = Vector3.forward;
-    }
-
-    static float Ground(Vector3 p)
-    {
-        float best = -0.2f;
-        foreach (RaycastHit h in Physics.RaycastAll(new Vector3(p.x, 3f, p.z), Vector3.down, 6f, ~0, QueryTriggerInteraction.Ignore))
-            if (h.normal.y > 0.6f && !h.collider.transform.IsChildOf(rig) && h.point.y > best && h.point.y < 2.5f) best = h.point.y;
-        return best;
     }
 
     static void Take(string name, Vector3 pos, Quaternion rot)

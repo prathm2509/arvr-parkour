@@ -55,7 +55,4 @@ public class CurlCounter
     }
 
     public void Reset() { bottom = float.MaxValue; rising = false; rearmBelow = float.MaxValue; }
-
-    // Start a new set: also zero the counts (Reset alone keeps them, for continuous sessions).
-    public void NewSet() { Reset(); Count = 0; Rejected = 0; LastReason = ""; }
 }

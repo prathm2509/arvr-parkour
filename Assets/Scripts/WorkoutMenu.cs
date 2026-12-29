@@ -271,7 +271,6 @@ public class WorkoutMenu : MonoBehaviour
         Text("WORKOUT DONE", new Vector2(-0.53f, 0.335f), 0.42f, Color.white, TextAlignmentOptions.Left, true);
         Text($"{name}, {WorkoutPlan.Rounds} round{(WorkoutPlan.Rounds == 1 ? "" : "s")}", new Vector2(-0.53f, 0.285f), 0.24f, DotOn, TextAlignmentOptions.Left);
         DrawWork(0.015f);
-        Text("A or X: look down at your trail from above", new Vector2(-0.53f, -0.290f), 0.22f, Soft, TextAlignmentOptions.Left);
         var again = new Rect(0.165f, -0.345f, 0.38f, 0.115f);
         AddButton(again, Blue, 0.03f, Again);
         Text("NEW WORKOUT", again.center, 0.34f, Color.white, TextAlignmentOptions.Center, true);

@@ -1,15 +1,10 @@
 using System;
 using UnityEngine;
 
-// Stone Row: rowing moves you, like a boat.
-// Hold GRIP and pull your hand(s) toward your chest: each pull adds speed, and you keep gliding between pulls,
-// slowing down gently. Keep a steady stroke rhythm to keep your speed. To brake, hold A or X (since 13 Dec; before,
-// holding the grip still braked, which fired or failed depending on how steady your hand was).
-// The glide turns slowly toward where you face, and a pull at an angle pushes you that way.
-// Two hands = the full row; one hand = a one-arm row (handy with one controller).
-// Each pull's push is scaled by your curl power, the slope (uphill pulls give less) and the beat
-// (a pull that starts on the beat gives a bonus).
-// LocomotionTechnique adds this component automatically and calls Tick once per frame.
+// Rowing moves you, like a boat.
+// Hold GRIP and pull your hand(s) toward your chest: each pull adds speed, and you keep gliding between pulls, slowing down
+// gently. You only move while you keep rowing. The glide turns slowly toward where you face, and a pull at an angle pushes you
+// that way. Two hands push 30% harder than one. Curl power and the slope scale every pull.
 public class StoneRow : MonoBehaviour
 {
     [Header("Stroke detection")]
@@ -27,13 +22,8 @@ public class StoneRow : MonoBehaviour
     public float glideSeconds = 3.5f;
     [Tooltip("Each push is fed into your speed over about this long (s) instead of all at once, so speed changes smoothly.")]
     public float pushSmoothSeconds = 0.25f;
-    [Tooltip("Set by LocomotionTechnique each frame: A or X is held. The main brake since 13 Dec.")]
+    [Tooltip("Set by LocomotionTechnique each frame: a trigger or A / X is held.")]
     public bool brakeHeld = false;
-    [Tooltip("The old brake: hold the grip with your hand still. Off since 13 Dec: a hand wobble above 12 cm/s reset "
-           + "it, so it fired or failed at random, and it also fired when you gripped and paused before a pull.")]
-    public bool gripStillBrakes = false;
-    [Tooltip("Old brake: hold the grip still this long (s).")]
-    public float brakeAfter = 0.35f;
     [Tooltip("Firm brake (A/X, or starting a curl): speed lost per second (m/s per s), steady. 6.5 m/s stops in 0.8 s. "
            + "Before 13 Dec braking was exponential: 18 m/s per s in the first instant, a jolt.")]
     public float brakeDecel = 8f;
@@ -50,22 +40,13 @@ public class StoneRow : MonoBehaviour
     public float maxSpeed = 6.5f;
     [Tooltip("How fast the glide turns toward where you face (degrees per second).")]
     public float steerDegreesPerSecond = 45f;
-    [Tooltip("Push multiplier for a pull that starts on the beat.")]
-    public float onBeatBonus = 1.3f;
     [Tooltip("Push multiplier when both hands pull together (the full two-handed row), so it beats a one-arm row.")]
     public float twoHandBonus = 1.3f;
-    [Tooltip("Push multiplier for a pull that starts much too early (rushing the beat with quick flicks).")]
-    public float rushedPenalty = 0.5f;
-    [Tooltip("A pull counts as rushed if it starts within this fraction of a beat after the previous pull.")]
-    public float rushedFraction = 0.6f;
-    [Tooltip("Seconds between beats while the beat runs, 0 otherwise (set by LocomotionTechnique).")]
-    public float beatPeriod = 0f;
 
     [Header("Debug (read only)")]
     [SerializeField] bool pulling;
     [SerializeField] bool braking;
     [SerializeField] int strokes;
-    [SerializeField] int onBeatStrokes;
     [SerializeField] float strokesPerMinute;
     [SerializeField] float metresRowed;
     [SerializeField] Vector3 glideLocal;
@@ -73,33 +54,26 @@ public class StoneRow : MonoBehaviour
     public bool IsPulling => pulling;
     public bool IsBraking => braking;
     public int Strokes => strokes;
-    public int OnBeatStrokes => onBeatStrokes;
     public float StrokesPerMinute => strokesPerMinute;
     public float MetresRowed => metresRowed;
     public float Speed => glideLocal.magnitude;
     public float PullSpeed { get; private set; }     // how fast your hands pull right now (m/s), 0 between pulls
     public int PullSide { get; private set; }        // -1 only the left hand pulls, 1 only the right, 0 both (or none)
-    public bool AnyGrip => hands[0].grip || hands[1].grip;
-    public event Action<float, bool> StrokeFinished; // hand travel (m), started on the beat
-    public event Action StrokeStartedOnBeat;
-    public string LastStrokeFeedback { get; private set; } = "";   // "on the beat!" / "early: wait for the beat"
+    public event Action<float> StrokeFinished; // hand travel (m)
     public float LastStrokeTime { get; private set; } = -100f;
-    public Func<float, bool> beatCheck;              // set by LocomotionTechnique: is this time on the beat?
-
     class Hand
     {
         public Transform t;
         public OVRInput.Controller ctrl;
         public Vector3 prev, vel;
         public bool hasPrev, grip, pulling;
-        public float still, buzz = -1f;
+        public float buzz = -1f;
     }
 
     readonly Hand[] hands = { new Hand(), new Hand() };
     Transform rig, head;
-    bool inStroke, strokeOnBeat;
+    bool inStroke;
     Vector3 pendingLocal;   // push not yet turned into speed (fed in smoothly)
-    float strokeMult = 1f;
     float strokeTravel, quietTime, lastStrokeStart = -100f, lastPullTime = -100f;
 
     public void Init(Transform rigRoot, Transform headTransform,
@@ -120,7 +94,7 @@ public class StoneRow : MonoBehaviour
 
     // Call once per frame.
     //   push:          multiplier for each pull (curl power x slope, from LocomotionTechnique)
-    //   pullBuzz:      vibration strength while pulling (heavier dumbbell / uphill = stronger)
+    //   pullBuzz:      vibration strength while pulling (heavier stone / uphill = stronger)
     //   pullsAllowed:  false while aiming the slingshot (you keep gliding but can't add speed)
     //   frozen:        true while flying or at a station (no glide at all)
     //   slopeAccel:    gravity along the slope in your direction of travel (m/s^2): + downhill speeds you up,
@@ -133,7 +107,6 @@ public class StoneRow : MonoBehaviour
         Vector3 headLocal = rig.InverseTransformPoint(head.position);
         Vector3 sum = Vector3.zero;
         int n = 0;
-        bool anyStillGrip = false;
 
         foreach (Hand h in hands)
         {
@@ -150,7 +123,6 @@ public class StoneRow : MonoBehaviour
                 h.vel = Vector3.zero;
                 h.hasPrev = tracked;
                 h.pulling = false;
-                h.still = 0f;
                 continue;
             }
             Vector3 raw = (local - h.prev) / dt;
@@ -163,36 +135,27 @@ public class StoneRow : MonoBehaviour
             float pull = toBody.sqrMagnitude > 0.0025f ? Vector3.Dot(flat, toBody.normalized) : 0f;
             h.pulling = pullsAllowed && !frozen && h.grip && (h.pulling ? pull > stopPullSpeed : pull > startPullSpeed);
             if (h.pulling) { sum += flat; n++; }
-
-            // Brake: grip held, hand (almost) still.
-            if (h.grip && !h.pulling && h.vel.magnitude < 0.12f) h.still += dt; else h.still = 0f;
-            if (h.still > brakeAfter) anyStillGrip = true;
         }
 
         pulling = n > 0;
         PullSpeed = pulling ? (sum / n).magnitude : 0f;
         PullSide = n == 1 ? (hands[1].pulling ? 1 : -1) : 0;
         if (pulling) lastPullTime = Time.time;
-        // Firm brake: A/X held (always wins), a curl being lifted, or (if switched on) the old grip-still brake.
+        // Firm brake: a trigger or A / X held (always wins), or a curl being lifted.
         // Gentle brake: no pull for a while (stop when you stop rowing), except while rolling downhill.
         bool rollingDownhill = slopeAccel > 0.3f;
-        bool firmBrake = brakeHeld || (!pulling && (externalBrake || (gripStillBrakes && anyStillGrip)));
+        bool firmBrake = brakeHeld || (!pulling && externalBrake);
         bool idleBrake = !pulling && Time.time - lastPullTime > idleBrakeAfter && !rollingDownhill;
         braking = firmBrake || idleBrake;
 
-        // Stroke start: stroke rate and beat check.
+        // Stroke start: the stroke rate.
         if (pulling && !inStroke)
         {
             inStroke = true;
             strokeTravel = 0f;
             float now = Time.time;
-            strokeOnBeat = beatCheck != null && beatCheck(now);
             float interval = now - lastStrokeStart;
-            bool rushed = !strokeOnBeat && beatPeriod > 0f && interval < rushedFraction * beatPeriod;
-            strokeMult = strokeOnBeat ? onBeatBonus : rushed ? rushedPenalty : 1f;
-            LastStrokeFeedback = strokeOnBeat ? "on the beat!" : rushed ? "early: wait for the beat" : "";
             LastStrokeTime = now;
-            if (strokeOnBeat) StrokeStartedOnBeat?.Invoke();
             if (interval > 0.5f && interval < 6f)
                 strokesPerMinute = strokesPerMinute <= 0f ? 60f / interval : Mathf.Lerp(strokesPerMinute, 60f / interval, 0.35f);
             lastStrokeStart = now;
@@ -209,7 +172,7 @@ public class StoneRow : MonoBehaviour
             if (pulling)
             {
                 Vector3 handVel = sum / n;
-                float mult = push * strokeMult * (n >= 2 ? twoHandBonus : 1f);
+                float mult = push * (n >= 2 ? twoHandBonus : 1f);
                 pendingLocal += -handVel * (kick * mult * dt);   // the pull pushes you the opposite way
                 strokeTravel += handVel.magnitude * dt;
             }
@@ -274,8 +237,7 @@ public class StoneRow : MonoBehaviour
                     if (strokeTravel >= minStrokeHandTravel)
                     {
                         strokes++;
-                        if (strokeOnBeat) onBeatStrokes++;
-                        StrokeFinished?.Invoke(strokeTravel, strokeOnBeat);
+                        StrokeFinished?.Invoke(strokeTravel);
                     }
                 }
             }
@@ -299,15 +261,6 @@ public class StoneRow : MonoBehaviour
     }
 
     public void Stop() { glideLocal = Vector3.zero; pendingLocal = Vector3.zero; }
-
-    // An extra push (world space, m/s of speed), fed in smoothly like a pull. Used by curls.
-    public void AddPush(Vector3 worldDelta)
-    {
-        if (rig == null) return;
-        Vector3 local = rig.InverseTransformDirection(worldDelta);
-        local.y = 0f;
-        pendingLocal += local;
-    }
 
     void SetBuzz(Hand h, float amp)
     {

@@ -87,7 +87,6 @@ public static class WorkoutPlan
     public static int Rounds = 1;
     public static int Round = 0;       // 0 = nothing chosen yet: show the menu
     public static int Stone = 1;       // which stone you took (kept for the next rounds)
-    public static bool Running => Round > 0;
     public static Level Now => For(Chosen, Math.Max(1, Round));
     public static string Suffix => Infos[(int)Chosen].letter + Math.Max(1, Round);
 

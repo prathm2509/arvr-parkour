@@ -22,14 +22,6 @@ using Verdict = ObstacleRules.Verdict;
 // The rules are in ObstacleRules.cs. LocomotionTechnique adds this component and calls Tick every frame.
 public class ObstacleCourse : MonoBehaviour
 {
-    public const string PrefKey = "ice_obstacles";
-    // On or off is remembered between starts. Before the run, flick a thumbstick UP to switch.
-    public static bool Wanted
-    {
-        get => PlayerPrefs.GetInt(PrefKey, 1) == 1;
-        set { PlayerPrefs.SetInt(PrefKey, value ? 1 : 0); PlayerPrefs.Save(); }
-    }
-
     WorkoutPlan.Level level = WorkoutPlan.For(WorkoutPlan.Routine.AllRound, 1); // this round of the chosen routine (WorkoutPlan)
 
     [Tooltip("Set by the routine. To pass a beam, your eyes must come down to this share of their standing height (0.78 = about 35 cm lower).")]
@@ -47,7 +39,6 @@ public class ObstacleCourse : MonoBehaviour
     public float maxSlide = 3f;
     [Range(0f, 1f)] public float volume = 0.6f;
 
-    public bool Active { get; private set; }
     // A moving player close to an obstacle: curls are off, because standing up from a squat or punching looks like
     // the start of a curl, and starting a curl brakes.
     public bool HandsBusy { get; private set; }
@@ -60,7 +51,7 @@ public class ObstacleCourse : MonoBehaviour
         public readonly List<(Transform t, float along)> coins = new();
         public Vector3 centre, fwd, right;   // centre: on the path (y = ground); right: across it
         public float s, slide, rise;         // s: metres along the path
-        public bool up, done, locked, told;
+        public bool up, done, locked;
         public float maxPunch;
         public Transform root;
         public GameObject word;
@@ -200,8 +191,6 @@ public class ObstacleCourse : MonoBehaviour
     public void Init(Transform rigRoot, Transform headTransform, StoneCharger charger, WorkoutHud workoutHud, ParkourCounter counter, Func<Vector3, float> ground)
     {
         rig = rigRoot; head = headTransform; stone = charger; hud = workoutHud; groundAt = ground;
-        Active = Wanted;
-        if (!Active) { hud.Log("obstacles", 0f); return; }
 
         Shader ice = Resources.Load<Shader>("Thaw/ThawIce");
         if (ice == null) ice = Shader.Find("Sprites/Default");
@@ -226,7 +215,6 @@ public class ObstacleCourse : MonoBehaviour
     // Set up the course for a round of a routine. Called at the start, and again when you pick one in the menu.
     public void Lay(WorkoutPlan.Level round)
     {
-        if (!Active) return;
         foreach (Obstacle o in obstacles) if (o.root != null) Destroy(o.root.gameObject);
         obstacles.Clear();
         level = round;
@@ -319,7 +307,6 @@ public class ObstacleCourse : MonoBehaviour
     //   excused: standing still is part of the workout now (station, aiming); curls are checked here
     public void Tick(float dt, Vector3 feet, Vector3 hand, Vector3 velocity, bool flying, bool excused, int section, bool picked)
     {
-        if (!Active) return;
         TickShards(dt);
         HandsBusy = false;
         if (picked && !flying) MeasureBody(dt);

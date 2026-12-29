@@ -8,7 +8,8 @@ using UnityEngine;
 //   - Split = 500 m / boat speed. Watts = 2.8 x speed^3: the Concept2 rowing machine's own formula linking pace and
 //     power. A game value from your speed, not measured muscle power.
 //   - Calories: an estimate from what you're doing, with standard MET values (Compendium of Physical Activities):
-//     rowing (stationary, light) 4.8, curling (light resistance training) 3.5, shooting baskets 4.5, otherwise 1.8.
+//     rowing (stationary, light) 4.8, curling (light resistance training) 3.5, a station 4.5, otherwise 1.8. Squats and jumps are
+//     not in it yet, so it is too low for the obstacle routines.
 //     kcal per minute = MET x 3.5 x body mass / 200. Counted only while the run is on.
 // The panel follows your head lazily (it turns with you only when you look more than 25 degrees away), and moves with
 // the rig, so it never trails behind while you glide. Ticks are logged once a second for the dashboard.
@@ -29,7 +30,6 @@ public class RowingMonitor : MonoBehaviour
     [SerializeField] float watts;
     [SerializeField] float kcal;
 
-    public float Watts => watts;
     public float Kcal => kcal;
     public float SplitSeconds => boatSpeed > 0.3f ? 500f / boatSpeed : 0f;
     public float AverageWatts => wattSamples > 0 ? wattSum / wattSamples : 0f;
@@ -55,7 +55,7 @@ public class RowingMonitor : MonoBehaviour
         MakePanel();
     }
 
-    // speed: your rowing speed (m/s, 0 while flying). atStation: shooting baskets. visible: show the panel.
+    // speed: your rowing speed (m/s, 0 while flying). atStation: locking the T. visible: show the panel.
     public void Tick(float dt, float speed, bool atStation, bool visible, bool running)
     {
         if (panel == null) return;

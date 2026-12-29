@@ -94,7 +94,7 @@ public static class ObstacleRules
         (3, Kind.Beam,      new Vector2(66.6f, -3.9f)),
     };
 
-    // The jump pads (the same four as CoinLayout's). Behind each stand three high walls: you can only pass them by jumping
+    // The jump pads (JumpPads draws them). Behind each stand three high walls: you can only pass them by jumping
     // from the pad, and how many you clear depends on how much you charged the jump.
     public static readonly (int part, Vector2 pad, Vector2 towards)[] Pads =
     {
@@ -244,9 +244,6 @@ public static class ObstacleRules
     // the first high wall, three the second, four the third; five also fly furthest.
     public static readonly float[] SquatReach = { 0f, 6f, 10f, 17f, 25f, 30f };
 
-    // Height of your feet x metres into a 45 degree flight with this reach.
-    public static float FlightHeight(float reach, float x) => reach <= 0f || x < 0f || x > reach ? 0f : x * (1f - x / reach);
-
     // ---- the high walls are solid (30 Dec: "completely non permeable, width as same as the road")
 
     public const float Stop = 0.55f;       // your body stays this far (m) from the wall's middle
@@ -351,8 +348,6 @@ public static class ObstacleRules
             Speed = Vector3.Dot(vel, forward);
             return Speed >= minSpeed;
         }
-
-        public void Lost() { has = false; vel = Vector3.zero; Speed = 0f; }
     }
 
     // Is the block in reach of the punch? Up close it must nearly touch; at speed it counts a little early (about a
