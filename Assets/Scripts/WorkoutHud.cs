@@ -42,6 +42,8 @@ public class WorkoutHud : MonoBehaviour
     string flashText = "";
     float flashUntil = -1f;
     public string StationText = "";   // set by LocomotionTechnique while a station task runs
+    public string ObstacleText = "";  // the ice obstacles' streak (set by LocomotionTechnique)
+    public string ModeText = "";      // shown while you pick a stone
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
     public float FinalScore { get; private set; }
@@ -167,7 +169,7 @@ public class WorkoutHud : MonoBehaviour
     string LiveText()
     {
         if (!picked)
-            return $"{Key}PICK A STONE</color>\ntouch one with your controller\n(2, 5 or 10 kg)";
+            return $"{Key}PICK A STONE</color>\ntouch one with your controller\n(2, 5 or 10 kg)" + (ModeText.Length > 0 ? $"\n<size=80%>{ModeText}</size>" : "");
 
         if (mode == "station")
             return $"{Key}{StationTitle}</color>  (each {(StationTitle == "BASKETBALL" ? "basket" : "lock")}: +25% power)\n" +
@@ -211,7 +213,7 @@ public class WorkoutHud : MonoBehaviour
         else if (row.LastStrokeFeedback.Length > 0 && Time.time - row.LastStrokeTime < 1.2f)
             line5 = row.LastStrokeFeedback.StartsWith("on") ? $"<color=#7CFC9A>{row.LastStrokeFeedback}</color>"
                                                               : $"<color=#FF6B6B>{row.LastStrokeFeedback}</color>";
-        return line1 + "\n" + line2 + (line3.Length > 0 ? "\n" + line3 : "") + (line4.Length > 0 ? "\n" + line4 : "") + (line5.Length > 0 ? "\n" + line5 : "");
+        return line1 + "\n" + line2 + (ObstacleText.Length > 0 ? "\n" + ObstacleText : "") + (line3.Length > 0 ? "\n" + line3 : "") + (line4.Length > 0 ? "\n" + line4 : "") + (line5.Length > 0 ? "\n" + line5 : "");
     }
 
     string SummaryText()

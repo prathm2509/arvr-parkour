@@ -171,6 +171,7 @@ public class LocomotionTechnique : MonoBehaviour
     int hoopDoneSection = -1;
     LockKeyStation lockKey;
     PinStation pin;
+    ObstacleCourse obstacles;   // ice beams, side walls and blocks (29 Dec); thumbstick UP before the start switches them
     bool StationActive => hoop.Active || (lockKey != null && lockKey.Active) || (pin != null && pin.Active);
     CapsuleCollider body;
     Transform stoneHand, forkHand;
@@ -332,9 +333,15 @@ public class LocomotionTechnique : MonoBehaviour
         thaw.thawOn = thawWorld;
         thaw.Init(transform, hmd.transform, stone, row, river, hud, parkourCounter);
 
+        // Ice obstacles in part 1: squat, lean and punch your way through while you row. Their own course version ("o1").
+        obstacles = GetComponent<ObstacleCourse>();
+        if (obstacles == null) obstacles = gameObject.AddComponent<ObstacleCourse>();
+        obstacles.Init(transform, hmd.transform, stone, hud, p => FindGroundBelow(new Vector3(p.x, BodyFeet().y, p.z), 4f, 30f, out RaycastHit h) ? h.point.y : BodyFeet().y);
+        hud.ModeText = obstacles.Active ? "ice obstacles ON (thumbstick up: off)" : "ice obstacles OFF (thumbstick up: on)";
+
         // The course version: runs are only compared with runs on the same course. Frozen coins change the rules,
         // so a Thaw run is its own course version ("t1").
-        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "");
+        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "") + (obstacles.Active ? "o1" : "");
         hud.Log("course:" + course, 0f);
         ghost.course = course;
         ghost.scoreProvider = () => hud.Score(true, parkourCounter != null ? parkourCounter.timeCounter : 0f).total;
@@ -525,7 +532,7 @@ public class LocomotionTechnique : MonoBehaviour
         }
 
         // Curls count only on the ground, holding a dumbbell, with no button held on that hand.
-        stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl) && !Shaking;
+        stone.chargingEnabled = picked && !flying && !busyWithTask && !aiming && !triggerHeld && !row.GripHeld(stoneCtrl) && !Shaking && !obstacles.HandsBusy;
         row.externalBrake = stone.IsLifting; // starting a curl stops you, so you can curl standing still
         stone.draining = started && !busyWithTask && moving; // power holds while you stand and curl a set
         UpdateHeaviness(dt);
@@ -539,6 +546,8 @@ public class LocomotionTechnique : MonoBehaviour
         // Thaw melts only where you're fast: your rowing speed, or the flight's speed across the ground.
         if (thaw != null) thaw.Motion(flying ? new Vector2(velocity.x, velocity.z).magnitude : rowVelocity.magnitude, flying, inRiver);
         UpdateFatigueModeSwitch();
+        obstacles.Tick(dt, BodyFeet(), stoneHand.position, flying ? velocity : rowVelocity, flying, busyWithTask || aiming, row.GripHeld(stoneCtrl), section, picked);
+        hud.ObstacleText = obstacles.Status;
         KeepBodyUnderHead();
         UpdateWind(dt);
         UpdateShake();
@@ -1044,7 +1053,14 @@ public class LocomotionTechnique : MonoBehaviour
             float v = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, c).y;
             if (Mathf.Abs(v) > Mathf.Abs(y)) y = v;
         }
-        // (Flick up used to switch to the drawn arm's elbow-angle cue; the arm is gone since 13 Dec late.)
+        // Flick up before the run: ice obstacles on or off. The scene reloads, so the course is built afresh.
+        if (modeArmed && y > 0.8f && (parkourCounter == null || !parkourCounter.parkourStart) && section == 0)
+        {
+            modeArmed = false;
+            ObstacleCourse.Wanted = !ObstacleCourse.Wanted;
+            UnityEngine.SceneManagement.SceneManager.LoadScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex);
+            return;
+        }
         if (modeArmed && y < -0.8f)
         {
             modeArmed = false;
