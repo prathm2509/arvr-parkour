@@ -51,6 +51,20 @@ public class SnowCover : MonoBehaviour
     float[] ground, depth;      // height of the ground and depth of the snow at each point (depth < 0: no point here)
     byte[] offRoad;             // 0 on a road, 1 elsewhere
 
+    // The ground height to expect at a place near the course, from the path above (exact at its points, straight between).
+    public static float PathHeight(float x, float z)
+    {
+        float best = float.MaxValue, y = Path[0].y;
+        var p = new Vector2(x, z);
+        for (int k = 0; k + 1 < Path.Length; k++)
+        {
+            Vector2 a = new(Path[k].x, Path[k].z), ab = new Vector2(Path[k + 1].x, Path[k + 1].z) - a;
+            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(1e-4f, ab.sqrMagnitude)), d = (p - a - ab * t).sqrMagnitude;
+            if (d < best) { best = d; y = Mathf.Lerp(Path[k].y, Path[k + 1].y, t); }
+        }
+        return y;
+    }
+
     // How deep the untouched snow is at this place (m), 0 where there is none.
     public float DepthAt(Vector3 p)
     {

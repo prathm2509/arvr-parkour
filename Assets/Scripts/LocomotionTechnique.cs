@@ -310,6 +310,11 @@ public class LocomotionTechnique : MonoBehaviour
         // Jump arcs: lift some coin groups onto full-power slingshot paths and mark the launch pads.
         layout = GetComponent<CoinLayout>();
         if (layout == null) layout = gameObject.AddComponent<CoinLayout>();
+        if (ObstacleCourse.Wanted)
+        {
+            layout.liftCoins = false; // with the ice obstacles, the pads are for passing high walls
+            layout.padText = "JUMP PAD\nsquat 2 to 5 times, then JUMP\n(or curl, then sling)";
+        }
         layout.Apply(parkourCounter);
 
         // Rolling hills on the flat stretches.
@@ -333,15 +338,17 @@ public class LocomotionTechnique : MonoBehaviour
         thaw.thawOn = thawWorld;
         thaw.Init(transform, hmd.transform, stone, row, river, hud, parkourCounter);
 
-        // Ice obstacles in part 1: squat, lean and punch your way through while you row. Their own course version ("o1").
+        // Ice obstacles: squat, lean, punch and jump your way through while you row. Their own course version ("o2"; "o1" was
+        // the first version with 11 obstacles in part 1).
         obstacles = GetComponent<ObstacleCourse>();
         if (obstacles == null) obstacles = gameObject.AddComponent<ObstacleCourse>();
-        obstacles.Init(transform, hmd.transform, stone, hud, p => FindGroundBelow(new Vector3(p.x, BodyFeet().y, p.z), 4f, 30f, out RaycastHit h) ? h.point.y : BodyFeet().y);
+        obstacles.Init(transform, hmd.transform, stone, hud, parkourCounter, p => FindGroundBelow(p, 3f, 8f, out RaycastHit h) ? h.point.y : p.y);
+        if (obstacles.Active) hud.ObstacleScore = () => obstacles.Result;
         hud.ModeText = obstacles.Active ? "ice obstacles ON (thumbstick up: off)" : "ice obstacles OFF (thumbstick up: on)";
 
         // The course version: runs are only compared with runs on the same course. Frozen coins change the rules,
-        // so a Thaw run is its own course version ("t1").
-        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "") + (obstacles.Active ? "o1" : "");
+        // so a Thaw run is its own course version ("t1"). "c0": without obstacles, but coins no longer count (29 Dec).
+        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "") + (obstacles.Active ? "o2" : "c0");
         hud.Log("course:" + course, 0f);
         ghost.course = course;
         ghost.scoreProvider = () => hud.Score(true, parkourCounter != null ? parkourCounter.timeCounter : 0f).total;
@@ -479,6 +486,9 @@ public class LocomotionTechnique : MonoBehaviour
             row.brakeHeld = braking;
             float slopeAccel = !grounded ? 0f : -grade * 9.81f * (grade > 0f ? slopeGravityUphill : slopeGravity);
             rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !braking, false, slopeAccel);
+            // The high ice walls are solid: slow down and stop in front of them.
+            Vector3 held = obstacles.Hold(BodyFeet(), rowVelocity);
+            if ((held - rowVelocity).sqrMagnitude > 1e-6f) { rowVelocity = held; row.SetVelocity(held); }
 
             if (aiming)
             {
@@ -546,8 +556,11 @@ public class LocomotionTechnique : MonoBehaviour
         // Thaw melts only where you're fast: your rowing speed, or the flight's speed across the ground.
         if (thaw != null) thaw.Motion(flying ? new Vector2(velocity.x, velocity.z).magnitude : rowVelocity.magnitude, flying, inRiver);
         UpdateFatigueModeSwitch();
-        obstacles.Tick(dt, BodyFeet(), stoneHand.position, flying ? velocity : rowVelocity, flying, busyWithTask || aiming, row.GripHeld(stoneCtrl), section, picked);
+        Vector3 shiftBack = obstacles.PushOut(BodyFeet()); // walking or leaning into a solid wall (in the air it only keeps track)
+        if (!flying) transform.position += shiftBack;
+        obstacles.Tick(dt, BodyFeet(), stoneHand.position, flying ? velocity : rowVelocity, flying, busyWithTask || aiming, section, picked);
         hud.ObstacleText = obstacles.Status;
+        UpdatePadJump(busyWithTask);
         KeepBodyUnderHead();
         UpdateWind(dt);
         UpdateShake();
@@ -885,6 +898,7 @@ public class LocomotionTechnique : MonoBehaviour
         // along its arrows at 45 degrees, through its coins. Test 5: free launches went off at about 30 degrees
         // and flew under the high coins.
         padLocked = layout != null && layout.TryGetPad(BodyFeet(), 2.5f, out padPos, out padAim);
+        if (!padLocked && obstacles.AtWall(BodyFeet(), out padAim)) { padLocked = true; padPos = BodyFeet(); } // over the wall ahead
         if (padLocked)
         {
             row.Stop();
@@ -971,7 +985,7 @@ public class LocomotionTechnique : MonoBehaviour
 
         Vector3 p0 = BodyFeet();
         velocity += Vector3.down * gravity * dt;
-        Vector3 p1 = p0 + velocity * dt;
+        Vector3 p1 = obstacles.Fly(p0, p0 + velocity * dt); // a solid ice wall holds you until you're above it
 
         if (WorldCast(p0, p1, out RaycastHit hit))
         {
@@ -1186,6 +1200,42 @@ public class LocomotionTechnique : MonoBehaviour
         return false;
     }
 
+    // With the ice obstacles on: on a jump pad, or right in front of a high wall, with squats saved up, a real jump carries you along the pad's arrows,
+    // further with every squat. The landing spot shows how far. The slingshot works as before.
+    bool showingPadArc;
+    void UpdatePadJump(bool busy)
+    {
+        Vector3 aim = default;
+        bool ready = obstacles.Active && picked && !flying && !busy && !aiming;
+        bool onPad = ready && ((layout != null && layout.TryGetPad(BodyFeet(), 2.5f, out _, out aim)) || obstacles.AtWall(BodyFeet(), out aim));
+        obstacles.OnPad = onPad;
+        int walls = onPad ? obstacles.WallsAhead(BodyFeet()) : 0;
+        float reach = onPad ? obstacles.SquatReach : 0f;
+        if (reach <= 0f)
+        {
+            if (showingPadArc) { showingPadArc = false; if (!aiming) HideAim(); }
+            return;
+        }
+        float each = Mathf.Sqrt(gravity * reach * 0.5f); // forward and up: 45 degrees
+        Vector3 v = aim * each + Vector3.up * each;
+        bool enough = walls > 0;
+        if (obstacles.TookOff && !enough) hud.Flash("1 more squat first: this jump wouldn't clear the wall", 2.5f);
+        if (obstacles.TookOff && enough)
+        {
+            showingPadArc = false;
+            HideAim();
+            int squats = obstacles.SpendSquats();
+            if (thaw != null) thaw.OnLaunch(BodyFeet(), reach / 30f);
+            Launch(v);
+            hud.OnLaunch(reach, 0f);
+            hud.Log("squat_jump", squats, reach);
+            return;
+        }
+        showingPadArc = true;
+        DrawArc(v);
+        arcLine.enabled = false; // only the landing spot: this close, the line is a thick bar in front of your face
+    }
+
     void DrawAim(Vector3 pull)
     {
         DrawSlingshot();
@@ -1196,7 +1246,11 @@ public class LocomotionTechnique : MonoBehaviour
             landingMarker.gameObject.SetActive(false);
             return;
         }
+        DrawArc(v);
+    }
 
+    void DrawArc(Vector3 v)
+    {
         // Simulate the same flight from your feet to draw the path and find the landing spot.
         arcPoints.Clear();
         Vector3 p = BodyFeet();
@@ -1209,7 +1263,7 @@ public class LocomotionTechnique : MonoBehaviour
         for (float t = 0f; t < maxFlightTime; t += step)
         {
             vel += Vector3.down * gravity * step;
-            Vector3 n = p + vel * step;
+            Vector3 n = obstacles.Fly(p, p + vel * step);
             if (vel.y <= 0f && WorldCast(p, n, out RaycastHit hit) && hit.normal.y > 0.5f)
             {
                 landPoint = hit.point;

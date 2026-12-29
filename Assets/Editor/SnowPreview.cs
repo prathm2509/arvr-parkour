@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using UnityEditor;
@@ -9,9 +10,11 @@ using UnityEngine;
 // player would see, plus a view from behind. Used to check a change on the laptop before anyone puts the headset on.
 // Command line: Unity -batchmode -projectPath <this project> -buildTarget Android -executeMethod SnowPreview.Run -shots <folder>
 // (not -nographics, and no -quit: it closes Unity itself)
+// SnowPreview.RunObstacles plays the whole course with the ice obstacles and the game's real movement code, tries to force its
+// way through a solid wall, takes pictures, and logs what was cleared against what should have been.
 public static class SnowPreview
 {
-    const string Key = "SnowPreview.folder";
+    const string Key = "SnowPreview.folder", ObstacleKey = "SnowPreview.obstacles";
     const float Fps = 36f;
 
     // The first part of the course, along its coins (x, z).
@@ -38,6 +41,12 @@ public static class SnowPreview
     static double wallStart;
     static Camera cam;
 
+    public static void RunObstacles()
+    {
+        SessionState.SetBool(ObstacleKey, true);
+        Run();
+    }
+
     public static void Run()
     {
         string[] a = Environment.GetCommandLineArgs();
@@ -59,6 +68,7 @@ public static class SnowPreview
     static void Done(int code)
     {
         SessionState.EraseString(Key);
+        SessionState.EraseBool(ObstacleKey);
         EditorApplication.update -= Tick;
         Debug.Log("SnowPreview: finished with code " + code);
         EditorApplication.Exit(code);
@@ -66,7 +76,7 @@ public static class SnowPreview
 
     static void Tick()
     {
-        if (EditorApplication.timeSinceStartup - wallStart > 150) { Debug.LogError("SnowPreview: took too long"); Done(2); return; }
+        if (EditorApplication.timeSinceStartup - wallStart > 240) { Debug.LogError("SnowPreview: took too long"); Done(2); return; }
         if (!EditorApplication.isPlaying) return;
         try { Step(); }
         catch (Exception e) { Debug.LogException(e); Done(3); }
@@ -101,6 +111,7 @@ public static class SnowPreview
             return;
         }
 
+        if (SessionState.GetBool(ObstacleKey, false)) { StepObstacles(); return; }
         float dt = 1f / Fps;
         float speed = s < 1f ? 0.6f : s < 12f ? 2.6f : Mathf.Min(6.2f, 2.6f + (s - 12f) * 0.45f);
         s += speed * dt;
@@ -129,6 +140,182 @@ public static class SnowPreview
                 Done(0);
             }
         }
+    }
+
+    static ObstacleCourse course;
+    static StoneCharger stone;
+    static Transform hand;
+    static int part, padsUsed, through, jumps, stations, forced;
+    static float eyes = 1.6f, lean, forward, reach, squatClock, forceClock, stuckClock, worst = -99f, fastestStop;
+    static bool wasFlying;
+    static readonly HashSet<string> taken = new();
+    static readonly Dictionary<int, float> sideOf = new();
+    static List<(Vector3 centre, Vector3 fwd, Vector3 right)> walls;
+
+    static T Get<T>(object o, string field) =>
+        (T)o.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(o);
+
+    static object Call(object o, string method, params object[] args) =>
+        o.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance).Invoke(o, args);
+
+    // Plays the whole course with the game's REAL movement code (LocomotionTechnique): only the headset, the stone hand and the
+    // rowing speed are simulated. It squats, leans and punches (at every third obstacle it does nothing, to see the hits). At the
+    // first wall it also tries to force its way through, by rowing and by walking. Then it squats and really jumps, on the pads
+    // and in front of any wall it lands at.
+    static void StepObstacles()
+    {
+        const float dt = 1f / Fps;
+        if (course == null)
+        {
+            course = loco.GetComponent<ObstacleCourse>();
+            stone = loco.GetComponent<StoneCharger>();
+            foreach (OVRCameraRig r in GameObject.FindObjectsByType<OVRCameraRig>(FindObjectsSortMode.None)) { hand = r.rightHandAnchor; r.enabled = false; }
+            loco.enabled = true;
+            walls = new();
+            foreach (var (_, pad, towards) in ObstacleRules.Pads)
+                foreach (float d in ObstacleRules.HighAt)
+                {
+                    Vector2 way = (towards - pad).normalized, on = pad + way * d;
+                    var f = new Vector3(way.x, 0f, way.y);
+                    walls.Add((new Vector3(on.x, SnowCover.PathHeight(on.x, on.y), on.y), f, Vector3.Cross(Vector3.up, f)));
+                }
+            rig.position += Vector3.forward * 6f;
+            Debug.Log($"SnowPreview: obstacles active {course.Active}, {ObstacleRules.Total} in all");
+        }
+        int section = Get<int>(loco, "section");
+        if (section > 3)
+        {
+            int rides = ObstacleRules.Spots.Length;
+            Debug.Log($"SnowPreview: obstacles cleared {Get<int>(course, "cleared")}, hit {Get<int>(course, "hit")}, missed {Get<int>(course, "missed")}, skipped {Get<int>(course, "skipped")}; meant to clear {rides - rides / 3 + walls.Count} of {ObstacleRules.Total}");
+            Debug.Log($"SnowPreview: {jumps} jumps, {forced} tries to force through a wall, got through {through} times (closest {worst:0.00} m), coins {loco.parkourCounter.coinCount}, stations {stations}, time {loco.parkourCounter.timeCounter:0} s");
+            Done(through == 0 ? 0 : 4);
+            return;
+        }
+        part = Mathf.Max(1, section);
+        bool air = Get<bool>(loco, "flying");
+        Vector3 feet = new(head.position.x, rig.position.y, head.position.z);
+        var flat = new Vector2(feet.x, feet.z);
+        float me = ObstacleRules.Project(part, flat, out Vector2 dir2, out _, out float side);
+
+        // Did it ever get to the other side of a wall without being above it? (Checked here from the positions alone.)
+        for (int k = 0; k < walls.Count; k++)
+        {
+            Vector3 d = feet - walls[k].centre;
+            float along = Vector3.Dot(d, walls[k].fwd), across = Vector3.Dot(d, walls[k].right);
+            if (Mathf.Abs(across) > 6.5f || Mathf.Abs(along) > 9f) { sideOf.Remove(k); continue; }
+            if (sideOf.TryGetValue(k, out float was) && was < 0f && along >= 0f && d.y < ObstacleRules.HighTop - 0.2f) { through++; Debug.LogError($"SnowPreview: went THROUGH wall {k + 1} at height {d.y:0.0} m"); }
+            if (along < 0f && d.y < 1f) worst = Mathf.Max(worst, along);
+            sideOf[k] = along;
+        }
+
+        // A station: skip it, as A or X does.
+        var pin = Get<PinStation>(loco, "pin");
+        if (pin.Active) { pin.End(); Call(loco, "FinishHoop"); stations++; }
+
+        // Where to go: a point on the riders' line 3 m ahead; along the pad's direction in front of a wall.
+        Vector2 target = Point(part, me + 3f);
+        Vector3 fwd = new Vector3(target.x - feet.x, 0f, target.y - feet.z).normalized;
+        bool atWall = course.AtWall(feet, out Vector3 over);
+        float speed = air ? 0f : 6f;
+        int onPad = -1;
+        for (int k = 0; k < ObstacleRules.Pads.Length; k++)
+            if (ObstacleRules.Pads[k].part == section && Vector2.Distance(ObstacleRules.Pads[k].pad, flat) < 1.2f) onPad = k;
+        bool jumpHere = !air && (onPad >= padsUsed || (atWall && WallAhead(feet) < 1.45f));
+        if (atWall || onPad >= 0) fwd = atWall ? over : new Vector3((ObstacleRules.Pads[onPad].towards - ObstacleRules.Pads[onPad].pad).normalized.x, 0f, (ObstacleRules.Pads[onPad].towards - ObstacleRules.Pads[onPad].pad).normalized.y);
+
+        // First visit to a wall: ride past the first pad without jumping, then row and walk into the wall for 3 s.
+        if (forced == 0 && onPad == 0) jumpHere = false;
+        forward = Mathf.MoveTowards(forward, 0f, dt);
+        if (forced == 0 && atWall && WallAhead(feet) < 1.45f)
+        {
+            jumpHere = false;
+            forceClock += dt;
+            forward = Mathf.PingPong(forceClock, 0.9f); // steps up to 0.9 m forward in the real room, and back
+            Shot("wall_a_forcing", 4f);
+            if (forceClock > 3f) { forced = 1; forward = 0f; }
+        }
+        if (jumpHere)
+        {
+            speed = 0f;
+            squatClock += dt;
+            int goal = onPad >= padsUsed ? 2 + padsUsed : 2;
+            bool last = course.Squats >= goal - 1;
+            float t = squatClock % 1.1f;
+            eyes = t < 0.5f ? Mathf.MoveTowards(eyes, 1.12f, 1.4f * dt) : Mathf.MoveTowards(eyes, last ? 1.85f : 1.6f, 2.2f * dt);
+            if (course.Squats >= goal - 1 && t > 0.45f) Shot($"jump{jumps + 1}_a_ready", 4f);
+        }
+        else squatClock = 0f;
+
+        // The next obstacle to ride through, and the right move for it.
+        float away = 99f;
+        int n = 0, next = 0;
+        var kind = ObstacleRules.Kind.Beam;
+        foreach (var (p, k, at) in ObstacleRules.Spots)
+        {
+            n++;
+            if (p != section) continue;
+            float d = ObstacleRules.Project(p, at, out _, out _, out _) - me;
+            if (d > -0.8f && d < away) { away = d; kind = k; next = n; }
+        }
+        bool act = !air && away < 5f && next % 3 != 0;
+        if (!jumpHere) eyes = Mathf.MoveTowards(eyes, act && kind == ObstacleRules.Kind.Beam ? 1.15f : 1.6f, 1.6f * dt);
+        lean = Mathf.MoveTowards(lean, !act ? 0f : kind == ObstacleRules.Kind.WallLeft ? 0.65f : kind == ObstacleRules.Kind.WallRight ? -0.65f : 0f, 1.3f * dt);
+        bool punching = act && kind == ObstacleRules.Kind.Block && away < 2.2f;
+        reach = Mathf.MoveTowards(reach, punching ? 0.7f : 0.1f, (punching ? 5.5f : 1.5f) * dt);
+
+        // The simulated headset, hand and rowing. Everything else is the game itself.
+        rig.rotation = Quaternion.Slerp(rig.rotation, Quaternion.LookRotation(fwd), 0.35f);
+        head.localPosition = new Vector3(lean, eyes, forward);
+        head.localRotation = Quaternion.identity;
+        hand.localPosition = head.localPosition + new Vector3(0.15f, -0.35f, reach);
+        bool pull = speed > 0f && !punching && (Time.time - started) % 1f < 0.45f;
+        Set(row, "<LastStrokeTime>k__BackingField", Time.time - 0.1f);
+        Set(row, "lastPullTime", Time.time);
+        if (!air) row.SetVelocity(fwd * speed);
+
+        if (air && !wasFlying)
+        {
+            jumps++;
+            if (onPad >= padsUsed) padsUsed = onPad + 1;
+            squatClock = 0f;
+        }
+        if (air && Mathf.Abs(Get<Vector3>(loco, "velocity").y) < 0.3f) Shot($"jump{jumps}_b_flying", 14f);
+        wasFlying = air;
+        if (away < 3.5f && !air) Shot($"part{part}_{next:00}_{kind}", 6f);
+
+        stuckClock = Vector2.Distance(flat, lastFlat) > 0.05f || jumpHere || air ? 0f : stuckClock + dt;
+        lastFlat = flat;
+        if (stuckClock > 12f) { Debug.LogError($"SnowPreview: stuck at {feet}, part {part}"); Done(5); }
+
+        void Shot(string name, float down)
+        {
+            if (taken.Add(name)) Take(name, head.position, Quaternion.LookRotation(fwd) * Quaternion.Euler(down, 0f, 0f));
+        }
+    }
+    static Vector2 lastFlat;
+
+    static float WallAhead(Vector3 feet)
+    {
+        float best = 99f;
+        foreach (var w in walls)
+        {
+            Vector3 d = feet - w.centre;
+            float along = -Vector3.Dot(d, w.fwd);
+            if (along > 0f && Mathf.Abs(Vector3.Dot(d, w.right)) < 14f && Mathf.Abs(d.y) < 3f) best = Mathf.Min(best, along);
+        }
+        return best;
+    }
+
+    static Vector2 Point(int p, float at)
+    {
+        Vector2[] path = ObstacleRules.Paths[p - 1];
+        for (int i = 0; i + 1 < path.Length; i++)
+        {
+            Vector2 d = path[i + 1] - path[i];
+            if (at <= d.magnitude) return path[i] + d.normalized * Mathf.Max(0f, at);
+            at -= d.magnitude;
+        }
+        return path[^1] + (path[^1] - path[^2]).normalized * at; // past the end: on through the banner
     }
 
     static void Set(object o, string field, object value)

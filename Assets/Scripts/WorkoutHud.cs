@@ -44,6 +44,7 @@ public class WorkoutHud : MonoBehaviour
     public string StationText = "";   // set by LocomotionTechnique while a station task runs
     public string ObstacleText = "";  // the ice obstacles' streak (set by LocomotionTechnique)
     public string ModeText = "";      // shown while you pick a stone
+    public Func<(int cleared, int total)> ObstacleScore; // ice obstacles cleared so far (set by LocomotionTechnique; null = none)
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
     public float FinalScore { get; private set; }
@@ -65,11 +66,13 @@ public class WorkoutHud : MonoBehaviour
     [Tooltip("No part counts for more than this: beating a target helps, but can't dominate the score.")]
     public float partCap = 110f;
 
+    // 29 Dec: coins no longer count (the developer: collecting them is a chore). They are still counted and shown, because the
+    // course asks for coins per part. In their place comes the share of ice obstacles cleared, when those are on.
     // The run's score (version 18, 13 Dec). Until then it was a sum of points (coins x 10, baskets x 25, curls,
     // strokes, 40 x kcal/min, 600 - seconds), in which coins made up a third and rowing, the main exercise, a twentieth.
     // The developer: "taking every aspect into average", and the time measured against a fixed target, not the best
     // run (a moving best would change old scores and leave a first run nothing to compare with). Now:
-    //   coins     % of the coins on the course
+    //   obstacles % of the ice obstacles cleared (only when they are on; until 29 Dec: % of the coins)
     //   station   % of the expected trials: a lock = 50% + up to 50% for accuracy (0 at the 6 cm threshold);
     //             a basket = 100%; skipped trials = 0
     //   curls     % of 30 good curls at 10 kg (curls x kg / 10); a too-fast curl takes off a third of a good one
@@ -78,16 +81,17 @@ public class WorkoutHud : MonoBehaviour
     //   time      100 x 240 s / your time (at the finish; 0 before)
     // Each part is capped at 110, and the score is their average: 100 = every target met.
     // Tools/dashboard.py computes the same from the log.
-    public (float total, float coins, float station, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
+    public (float total, float obstacles, float station, float curls, float strokes, float intensity, float time) Score(bool final, float seconds)
     {
-        float c = Pct(coins, coinsOnCourse);
+        (int cleared, int total) ice = ObstacleScore != null ? ObstacleScore() : (0, 0);
+        float c = Pct(ice.cleared, ice.total);
         float st = Pct(stationPoints, stationTrialsExpected);
         float cu = Pct(stone.CurlsCounted * stone.mass / 10f - stone.TooFastCount / 3f, targetCurls10kg);
         float s = Pct(row.Strokes, targetStrokes);
         float minutes = Mathf.Max(0.5f, (counter != null && counter.timeCounter > 0f ? counter.timeCounter : activeTime) / 60f);
         float i = monitor != null ? Pct(monitor.Kcal / minutes, targetKcalPerMinute) : 0f;
         float t = final && seconds > 1f ? Pct(targetSeconds, seconds) : 0f;
-        int parts = stationTrialsExpected > 0 ? 6 : 5;
+        int parts = 4 + (stationTrialsExpected > 0 ? 1 : 0) + (ice.total > 0 ? 1 : 0);
         return ((c + st + cu + s + i + t) / parts, c, st, cu, s, i, t);
     }
 
@@ -124,7 +128,7 @@ public class WorkoutHud : MonoBehaviour
                     foreach (Transform t in set.GetComponentsInChildren<Transform>(true))
                         if (t.CompareTag("coin")) n++;
         if (n > 0) coinsOnCourse = n;
-        Log("scoring:avg6", targetSeconds, coinsOnCourse); // which score formula this run uses (the dashboard reads it)
+        Log("scoring:obstacles", targetSeconds, coinsOnCourse); // which score formula this run uses (the dashboard reads it)
     }
 
     // Called by LocomotionTechnique once per frame.
@@ -147,10 +151,10 @@ public class WorkoutHud : MonoBehaviour
             Log("finish", counter.timeCounter);
             var sc = Score(true, counter.timeCounter);
             FinalScore = sc.total;
-            scoreBreakdown = $"average of: coins {sc.coins:0}, station {sc.station:0}, curls {sc.curls:0},\n" +
+            scoreBreakdown = $"average of: {(ObstacleScore != null ? $"obstacles {sc.obstacles:0}, " : "")}station {sc.station:0}, curls {sc.curls:0},\n" +
                              $"rowing {sc.strokes:0}, intensity {sc.intensity:0}, time {sc.time:0} (all out of 100)";
             Log("score", sc.total, sc.time);
-            Log("score_parts", sc.coins, sc.station);
+            Log("score_parts", sc.obstacles, sc.station);
             Log("score_parts2", sc.curls, sc.strokes);
             Log("score_parts3", sc.intensity, sc.time);
         }

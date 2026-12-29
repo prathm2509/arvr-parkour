@@ -5,13 +5,19 @@ using Kind = ObstacleRules.Kind;
 using Verdict = ObstacleRules.Verdict;
 
 // Ice obstacles (29 Dec 2026): the course as a workout you play, in the spirit of Beat Saber, but your rowing sets the
-// pace: row harder and they come faster. Part 1 only for now.
+// pace: row harder and they come faster. All three parts since the evening of 29 Dec (the first version had 11 in part 1,
+// of which the player met 5: too few to matter).
 //   beam       squat under it (its height follows how tall you are)
 //   side wall  lean or step through the gap on the other side
-//   block      smash it with a punch of your stone hand (grip released)
+//   block      smash it with a punch of your stone hand, at 4 m/s or more; a slower one is shown but doesn't count
+//   high wall  three behind every jump pad, solid and as wide as the road and its pavements: you can only get past by
+//              jumping. Squats charge the jump (every squat counts, also the ones under beams), then you really jump, on
+//              the pad or right in front of a wall; or curl and use the slingshot. More charge = more walls.
+// Coins stand in the gaps, so you collect them by dodging well.
 // Each obstacle rises out of the ground as you come near and slides into your line, so steering early can't avoid it.
 // About 7 m before you it locks and its bright edges light up: now move.
-// Hitting ice never stops or slows you (a sudden stop is a sickness trigger): it shatters and your streak is lost.
+// Hitting the other ice never stops you: it shatters and your streak is lost. Before a high wall you slow down gently (a
+// sudden stop is a sickness trigger).
 // The obstacles have no colliders, so they can't block the ground checks, the slingshot or the coins.
 // The rules are in ObstacleRules.cs. LocomotionTechnique adds this component and calls Tick every frame.
 public class ObstacleCourse : MonoBehaviour
@@ -26,8 +32,9 @@ public class ObstacleCourse : MonoBehaviour
 
     [Tooltip("To pass a beam, your eyes must come down to this share of their standing height (0.78 = about 35 cm lower).")]
     [Range(0.55f, 0.95f)] public float beamEyeShare = 0.78f;
-    [Tooltip("Forward hand speed (m/s) that counts as a punch. The swing between rowing pulls stays under about 2.4.")]
-    public float punchSpeed = 2.8f;
+    [Tooltip("Forward hand speed (m/s) that counts as a punch. The swing between rowing pulls stays under about 2.5, "
+           + "the real punches of 29 Dec reached 3 to 4.5.")]
+    public float punchSpeed = 4f;
     [Tooltip("An obstacle rises when you are this far away (m along the path).")]
     public float riseDistance = 18f;
     [Tooltip("Closer than this it isn't raised any more: too sudden (e.g. right after landing from a jump).")]
@@ -47,11 +54,17 @@ public class ObstacleCourse : MonoBehaviour
     class Obstacle
     {
         public Kind kind;
+        public int part;                     // of the course, 1-3
+        public readonly List<(Transform t, float along)> coins = new();
         public Vector3 centre, fwd, right;   // centre: on the path (y = ground); right: across it
         public float s, slide, rise;         // s: metres along the path
         public bool up, done, locked, told;
         public float maxPunch;
         public Transform root;
+        public GameObject word;
+        public float left, right_;           // high walls: how far they reach to each side (m)
+        public float before = -1f;           // the side of it you were on last (- before it, + behind it)
+        public float weak;                   // the fastest punch at it that was too slow
         public readonly List<Renderer> ice = new(), cues = new();
     }
 
@@ -60,25 +73,123 @@ public class ObstacleCourse : MonoBehaviour
     readonly List<Obstacle> obstacles = new();
     readonly ObstacleRules.Punch punch = new();
     readonly ObstacleRules.Streak streak = new();
+    readonly ObstacleRules.Body bodyRules = new();
     readonly Shard[] shards = new Shard[28];
     readonly HashSet<Kind> explained = new();
     int nextShard, cleared, hit, missed, skipped;
     bool summed;
-    float standingEyes, smoothEyes, punchedAt = -10f;
+    float punchedAt = -10f, weakUntil = -10f;
+    bool padSeen;
     Transform rig, head;
     StoneCharger stone;
     WorkoutHud hud;
     Func<Vector3, float> groundAt;
     Material iceMat, blockMat, cueOff, cueOn;
     AudioSource audioSource;
+    Font font;
     AudioClip crunch, chime;
 
-    // ground: the height of the ground at a point (LocomotionTechnique's own ground check).
-    public void Init(Transform rigRoot, Transform headTransform, StoneCharger charger, WorkoutHud workoutHud, Func<Vector3, float> ground)
+    // Set by LocomotionTechnique: you stand on a jump pad or in front of a high wall and could take off.
+    public bool OnPad { get; set; }
+    public int Squats => bodyRules.Charge;
+    public float SquatReach => ObstacleRules.SquatReach[bodyRules.Charge];  // how far a real jump would carry you now (m)
+    public bool TookOff => bodyRules.TookOff;                               // you really jumped, this frame
+    public int SpendSquats() => bodyRules.Spend();
+
+    // ---- the solid high walls (LocomotionTechnique asks, for rowing, walking and flying)
+
+    bool Beside(Obstacle o, float lateral) => lateral > -o.left - 0.3f && lateral < o.right_ + 0.3f;
+
+    static void Where(Obstacle o, Vector3 p, out float along, out float lateral)
+    {
+        Vector3 d = p - o.centre;
+        along = d.x * o.fwd.x + d.z * o.fwd.z;
+        lateral = d.x * o.right.x + d.z * o.right.z;
+    }
+
+    // Rowing: slow down in front of a high wall and stop there. Returns the velocity you may keep.
+    public Vector3 Hold(Vector3 feet, Vector3 velocity)
+    {
+        foreach (Obstacle o in obstacles)
+        {
+            if (!o.up || o.kind != Kind.High || feet.y - o.centre.y > ObstacleRules.HighTop) continue;
+            Where(o, feet, out float along, out float lateral);
+            if (!Beside(o, lateral)) continue;
+            float side = Mathf.Sign(along), toward = -side * Vector3.Dot(velocity, o.fwd);
+            float most = ObstacleRules.SpeedToward(Mathf.Abs(along));
+            if (toward > most) velocity += o.fwd * (side * (toward - most));
+        }
+        return velocity;
+    }
+
+    // Walking or leaning in the real room: how far to shift you back so you never get into or through a wall.
+    public Vector3 PushOut(Vector3 feet)
+    {
+        Vector3 shift = Vector3.zero;
+        foreach (Obstacle o in obstacles)
+        {
+            if (!o.up || o.kind != Kind.High) continue;
+            Where(o, feet, out float along, out float lateral);
+            if (feet.y - o.centre.y > ObstacleRules.HighTop || !Beside(o, lateral)) { o.before = Mathf.Sign(along); continue; }
+            const float stop = ObstacleRules.Stop - 0.05f;
+            float past = along * o.before; // metres from the wall on the side you came from
+            if (past < stop) shift += o.fwd * (o.before * (stop - past));
+        }
+        return shift;
+    }
+
+    // Flying: held in front of a wall until your feet are above it.
+    public Vector3 Fly(Vector3 from, Vector3 to)
+    {
+        foreach (Obstacle o in obstacles)
+        {
+            if (!o.up || o.kind != Kind.High) continue;
+            Where(o, from, out float a, out float lateral);
+            Where(o, to, out float b, out _);
+            if (!Beside(o, lateral)) continue;
+            to += o.fwd * (ObstacleRules.PassOver(a, b, to.y - o.centre.y) - b);
+        }
+        return to;
+    }
+
+    // In front of a standing high wall, close enough to jump it? aim: the way over it.
+    public bool AtWall(Vector3 feet, out Vector3 aim)
+    {
+        aim = default;
+        foreach (Obstacle o in obstacles)
+        {
+            if (!o.up || o.done || o.kind != Kind.High) continue;
+            Where(o, feet, out float along, out float lateral);
+            if (along > 0f || along < -4.5f || !Beside(o, lateral)) continue;
+            aim = o.fwd;
+            return true;
+        }
+        return false;
+    }
+
+    // How many of the walls ahead a real jump would clear from here.
+    public int WallsAhead(Vector3 feet)
+    {
+        var distances = new List<float>();
+        foreach (Obstacle o in obstacles)
+        {
+            if (!o.up || o.done || o.kind != Kind.High) continue;
+            Where(o, feet, out float along, out float lateral);
+            if (along < 0f && along > -26f && Beside(o, lateral)) distances.Add(-along);
+        }
+        distances.Sort();
+        wallsLeft = distances.Count;
+        return wallsNow = ObstacleRules.WallsCleared(SquatReach, distances.ToArray());
+    }
+    int wallsNow, wallsLeft;
+    public (int cleared, int total) Result => (cleared, ObstacleRules.Total);
+
+    // ground: the height of the ground at a point whose y is a guess (LocomotionTechnique's own ground check).
+    public void Init(Transform rigRoot, Transform headTransform, StoneCharger charger, WorkoutHud workoutHud, ParkourCounter counter, Func<Vector3, float> ground)
     {
         rig = rigRoot; head = headTransform; stone = charger; hud = workoutHud; groundAt = ground;
         Active = Wanted;
-        hud.Log("obstacles", Active ? ObstacleRules.Spots.Length : 0f, beamEyeShare);
+        hud.Log("obstacles", Active ? ObstacleRules.Total : 0f, beamEyeShare);
         if (!Active) return;
 
         Shader ice = Resources.Load<Shader>("Thaw/ThawIce");
@@ -88,15 +199,18 @@ public class ObstacleCourse : MonoBehaviour
         cueOff = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.3f, 0.08f, 0.25f, 0.9f) };
         cueOn = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.05f, 0.6f, 1f) };        // lit: magenta, on nothing else in the course
 
-        foreach (var (kind, at) in ObstacleRules.Spots)
+        foreach (var (part, kind, at) in ObstacleRules.Spots)
         {
-            float s = ObstacleRules.Project(at, out Vector2 dir, out Vector2 on, out _);
-            var fwd = new Vector3(dir.x, 0f, dir.y);
-            obstacles.Add(new Obstacle
-            {
-                kind = kind, s = s, fwd = fwd, right = Vector3.Cross(Vector3.up, fwd), centre = new Vector3(on.x, 0f, on.y),
-            });
+            float s = ObstacleRules.Project(part, at, out Vector2 dir, out Vector2 on, out _);
+            Add(part, kind, s, on, dir);
         }
+        foreach (var (part, pad, towards) in ObstacleRules.Pads)
+            foreach (float d in ObstacleRules.HighAt)
+            {
+                Vector2 dir = (towards - pad).normalized, on = pad + dir * d;
+                Add(part, Kind.High, ObstacleRules.Project(part, on, out _, out _, out _), on, dir);
+            }
+        PlaceCoins(counter);
         for (int i = 0; i < shards.Length; i++)
         {
             Transform t = Box(null, "IceShard", Vector3.zero, Vector3.one * 0.1f, iceMat).transform;
@@ -104,51 +218,117 @@ public class ObstacleCourse : MonoBehaviour
             shards[i].t = t;
         }
         MakeSounds();
-        Debug.Log($"ObstacleCourse: {obstacles.Count} ice obstacles in part 1");
+        Debug.Log($"ObstacleCourse: {obstacles.Count} ice obstacles, {placedCoins} coins in the gaps");
+    }
+
+    void Add(int part, Kind kind, float s, Vector2 on, Vector2 dir)
+    {
+        var fwd = new Vector3(dir.x, 0f, dir.y);
+        var o = new Obstacle { part = part, kind = kind, s = s, fwd = fwd, right = Vector3.Cross(Vector3.up, fwd) };
+        o.centre = new Vector3(on.x, SnowCover.PathHeight(on.x, on.y), on.y);
+        o.centre.y = groundAt(o.centre);
+        if (kind == Kind.High) { o.left = Reach(o.centre, -o.right); o.right_ = Reach(o.centre, o.right); }
+        obstacles.Add(o);
+    }
+
+    // How far a high wall must reach to this side: over the road and the pavement, up to a building or a drop (at most 14 m).
+    static float Reach(Vector3 centre, Vector3 way)
+    {
+        const float step = 0.5f;
+        for (float x = step; x <= 14f; x += step)
+        {
+            Vector3 before = centre + way * (x - step);
+            if (Physics.Raycast(before + Vector3.up, way, out RaycastHit side, step, ~0, QueryTriggerInteraction.Ignore)
+                && !side.collider.CompareTag("coin") && Mathf.Max(side.collider.bounds.size.x, side.collider.bounds.size.z) > 1.5f) // not a lamp post
+                return x - step + side.distance;
+            if (!Physics.Raycast(centre + way * x + Vector3.up * 2.5f, Vector3.down, 3.7f, ~0, QueryTriggerInteraction.Ignore)) return x;
+        }
+        return 14f;
+    }
+
+    // ------------------------------------------------------------------ coins
+
+    int placedCoins;
+
+    // The course's coins (all of them, still in their own parts) are lined up through the gaps: one in the middle of the gap
+    // and the rest just behind it. They are smaller, so they fit, and lose their glow, which hid the gap.
+    void PlaceCoins(ParkourCounter pc)
+    {
+        if (pc == null) return;
+        GameObject[] sets = { pc.firstCoins, pc.secondCoins, pc.finalCoins };
+        for (int part = 1; part <= 3; part++)
+        {
+            List<Obstacle> through = obstacles.FindAll(o => o.part == part && o.kind != Kind.High);
+            if (sets[part - 1] == null || through.Count == 0) continue;
+            int n = 0;
+            foreach (Transform t in sets[part - 1].GetComponentsInChildren<Transform>(true))
+            {
+                if (!t.CompareTag("coin")) continue;
+                Obstacle o = through[n % through.Count];
+                o.coins.Add((t, n / through.Count * 1.2f + (o.kind == Kind.Block ? 1f : 0f))); // a block's coins are behind it
+                t.localScale *= 0.55f;
+                if (t.GetComponent("Halo") is Behaviour glow) glow.enabled = false;
+                n++;
+            }
+            placedCoins += n;
+            foreach (Obstacle o in through) MoveCoins(o);
+        }
+    }
+
+    void MoveCoins(Obstacle o)
+    {
+        float across = o.kind == Kind.WallLeft ? ObstacleRules.GapCentre : o.kind == Kind.WallRight ? -ObstacleRules.GapCentre : 0f;
+        float high = o.kind == Kind.Beam ? 0.9f : 1.15f; // under a beam you squat
+        foreach (var (t, along) in o.coins)
+            if (t != null) t.position = Middle(o) + o.right * across + o.fwd * along + Vector3.up * high;
     }
 
     // Call once per frame, after the movement.
     //   feet: your feet in the world; hand: your real stone hand (the drawn stone lags too much to measure a punch)
     //   velocity: how you move across the ground (rowing or flying)
     //   excused: standing still is part of the workout now (station, aiming); curls are checked here
-    public void Tick(float dt, Vector3 feet, Vector3 hand, Vector3 velocity, bool flying, bool excused, bool grip, int section, bool picked)
+    public void Tick(float dt, Vector3 feet, Vector3 hand, Vector3 velocity, bool flying, bool excused, int section, bool picked)
     {
         if (!Active) return;
         TickShards(dt);
         HandsBusy = false;
-        MeasureHeight(dt, picked);
+        if (picked && !flying) MeasureBody(dt);
 
         Vector3 rel = rig.InverseTransformPoint(hand) - rig.InverseTransformPoint(head.position);
         punch.minSpeed = punchSpeed;
 
-        if (section != 1)
+        foreach (Obstacle o in obstacles) if (o.up && o.part != section) Remove(o);
+        if (section < 1 || section > 3)
         {
-            if (section > 1 && !summed) Summarise();
-            foreach (Obstacle o in obstacles) if (o.up) Remove(o);
+            if (section > 3 && !summed) Summarise();
             return;
         }
 
         velocity.y = 0f;
         float speed = velocity.magnitude;
-        if (streak.Tick(dt, speed, excused || flying || stone.CurlingRecently || stone.IsLifting))
+        if (streak.Tick(dt, speed, excused || flying || OnPad || stone.CurlingRecently || stone.IsLifting))
         {
             hud.Flash("streak lost: keep moving", 2f);
             hud.Log("streak_stop", streak.Best);
         }
 
-        float me = ObstacleRules.Project(new Vector2(feet.x, feet.z), out _, out _, out float side);
+        float me = ObstacleRules.Project(section, new Vector2(feet.x, feet.z), out _, out _, out float side);
+        AnnouncePad(section, me);
         Obstacle nearest = null;
         foreach (Obstacle o in obstacles)
         {
+            if (o.part != section) continue;
+            bool high = o.kind == Kind.High;
             float distance = o.s - me;
             if (!o.up && !o.done)
             {
-                if (distance < minRiseDistance) { if (distance < 0f) Skip(o); }
-                else if (distance < riseDistance && !flying) Raise(o);
+                // The high walls must stand before you reach the pad, all three; they are 5 to 20 m behind it.
+                if (distance < (high ? 2.5f : minRiseDistance)) { if (distance < 0f) Skip(o); }
+                else if (distance < (high ? 28f : riseDistance) && !flying) Raise(o);
             }
             if (!o.up) continue;
 
-            if (flying && feet.y > o.centre.y + 2.5f && distance < 1f) { Skip(o); Remove(o); continue; }
+            if (!high && flying && feet.y > o.centre.y + 2.5f && distance < 1f) { Skip(o); Remove(o); continue; }
 
             o.rise = Mathf.MoveTowards(o.rise, 1f, dt / 0.6f);
             Vector3 fromCentre = head.position - Middle(o); fromCentre.y = 0f;
@@ -162,35 +342,63 @@ public class ObstacleCourse : MonoBehaviour
 
             if (!o.locked)
             {
-                Follow(o, side, dt);
+                if (!high) Follow(o, side, dt); // the high walls stand still, across the pad's direction
                 if (along > -lockDistance) Lock(o);
             }
             Place(o);
 
-            if (speed > 0.8f && along > -lockDistance) HandsBusy = true;
+            if (speed > 0.8f && along > -lockDistance && !high) HandsBusy = true;
             if (o.kind == Kind.Block && (nearest == null || o.s < nearest.s)) nearest = o;
 
             float eyes = head.position.y - feet.y;
             Verdict v = ObstacleRules.Judge(o.kind, along, lateral, eyes, EyeLimit, false);
-            if (v != Verdict.Pending) Finish(o, v, o.kind == Kind.Beam ? EyeLimit - eyes : lateral, speed);
+            if (high && v == Verdict.Cleared && !Beside(o, lateral)) v = Verdict.Missed; // around the far end
+            if (v != Verdict.Pending) Finish(o, v, o.kind == Kind.Beam ? EyeLimit - eyes : high ? feet.y - o.centre.y - ObstacleRules.HighTop : lateral, speed);
         }
         // Standing up again after a beam: keep curls off for a moment.
         foreach (Obstacle o in obstacles)
-            if (o.done && o.up && speed > 0.8f && Vector3.Dot(head.position - Middle(o), o.fwd) < 4f) HandsBusy = true;
+            if (o.done && o.up && o.kind != Kind.High && speed > 0.8f && Vector3.Dot(head.position - Middle(o), o.fwd) < 4f) HandsBusy = true;
 
-        TickPunch(dt, hand, rel, nearest, speed, grip);
+        TickPunch(dt, hand, rel, nearest, speed);
         Status = $"<color=#8FD3FF>ICE</color> {cleared} of {cleared + hit + missed}   streak <color=#FFD54A>{streak.Now}</color>  best {streak.Best}";
+        if (Squats > 0 || OnPad)
+            Status += $"\nSQUATS <color=#FF8C1A>{new string('|', Squats)}{new string('.', ObstacleRules.MaxSquats - Squats)}</color>  " + JumpText();
     }
 
-    float EyeLimit => ObstacleRules.BeamEyeLimit(standingEyes > 0f ? standingEyes : 1.55f, beamEyeShare);
+    float EyeLimit => ObstacleRules.BeamEyeLimit(bodyRules.Standing > 0f ? bodyRules.Standing : 1.55f, beamEyeShare);
 
-    // Your standing eye height: the highest smoothed head height so far (a quick hop doesn't count).
-    void MeasureHeight(float dt, bool picked)
+    // What a real jump from a pad would do now.
+    string JumpText()
     {
-        float y = rig.InverseTransformPoint(head.position).y;
-        if (y < 0.7f || y > 2.2f) return;
-        smoothEyes = smoothEyes <= 0f ? y : Mathf.Lerp(smoothEyes, y, 1f - Mathf.Exp(-dt / 0.4f));
-        if (picked) standingEyes = Mathf.Max(standingEyes, smoothEyes);
+        if (Squats < 2) return $"squat {2 - Squats} more to jump a wall";
+        return OnPad ? $"JUMP: clears {wallsNow} of {wallsLeft}" : $"= {ObstacleRules.WallsCleared(SquatReach)} of 3 walls";
+    }
+
+    void MeasureBody(float dt)
+    {
+        bodyRules.Step(dt, rig.InverseTransformPoint(head.position).y);
+        if (!bodyRules.Squatted) return;
+        hud.Log("squat", Squats, bodyRules.Total);
+        stone.Buzz(0.35f, 0.06f);
+        if (audioSource != null)
+        {
+            audioSource.pitch = 0.6f + 0.12f * Squats; // higher with every squat saved up
+            audioSource.PlayOneShot(chime, volume * 0.35f);
+        }
+    }
+
+    // Say what a pad is for before you reach it (once per approach).
+    void AnnouncePad(int section, float me)
+    {
+        bool near = false;
+        foreach (var (part, pad, _) in ObstacleRules.Pads)
+        {
+            if (part != section) continue;
+            float ahead = ObstacleRules.Project(part, pad, out _, out _, out _) - me;
+            if (ahead > 0f && ahead < 16f) near = true;
+        }
+        if (near && !padSeen) hud.Flash("JUMP PAD: squat 2 to 5 times, then really JUMP", 4f);
+        padSeen = near;
     }
 
     Vector3 Middle(Obstacle o) => o.centre + o.right * o.slide;
@@ -205,6 +413,7 @@ public class ObstacleCourse : MonoBehaviour
         o.up = true;
         o.centre.y = groundAt(o.centre);
         Build(o);
+        MoveCoins(o);
         Place(o);
     }
 
@@ -212,12 +421,13 @@ public class ObstacleCourse : MonoBehaviour
     {
         o.locked = true;
         o.centre.y = groundAt(Middle(o));
+        MoveCoins(o);
         foreach (Renderer r in o.cues) r.sharedMaterial = cueOn;
-        if (explained.Add(o.kind == Kind.WallRight ? Kind.WallLeft : o.kind)) // the first of each kind says what to do
+        if (o.kind != Kind.High && explained.Add(o.kind == Kind.WallRight ? Kind.WallLeft : o.kind)) // the first of each kind says what to do
             hud.Flash(o.kind switch
             {
                 Kind.Beam => "SQUAT under the ice!",
-                Kind.Block => "PUNCH the block (let go of the grip)!",
+                Kind.Block => "PUNCH the block!",
                 _ => "LEAN into the gap!",
             }, 2.5f);
     }
@@ -226,18 +436,31 @@ public class ObstacleCourse : MonoBehaviour
     {
         float up = 1f - (1f - o.rise) * (1f - o.rise); // fast, then easing out
         o.root.position = Middle(o) + Vector3.down * (2.6f * (1f - up));
+        if (!o.locked && o.coins.Count > 0) MoveCoins(o);
     }
 
-    void TickPunch(float dt, Vector3 handWorld, Vector3 handFromHead, Obstacle block, float speed, bool grip)
+    void TickPunch(float dt, Vector3 handWorld, Vector3 handFromHead, Obstacle block, float speed)
     {
         Vector3 forward = rig.InverseTransformDirection(block != null ? block.fwd : head.forward);
         forward.y = 0f;
-        bool punched = punch.Step(dt, handFromHead, forward.sqrMagnitude > 1e-4f ? forward.normalized : Vector3.forward, grip);
+        bool punched = punch.Step(dt, handFromHead, forward.sqrMagnitude > 1e-4f ? forward.normalized : Vector3.forward);
         if (punched) punchedAt = Time.time;
         if (block == null) return;
         Vector3 hand = handWorld - Middle(block);
         float along = Vector3.Dot(hand, block.fwd);
         if (along > -4f) block.maxPunch = Mathf.Max(block.maxPunch, punch.Speed);
+        // Faster than any rowing swing but not fast enough: say so (once per punch, when the hand slows again).
+        if (block.locked && !block.done && along > -3f)
+        {
+            if (punch.Speed > 2.7f) block.weak = Mathf.Max(block.weak, punch.Speed);
+            else if (block.weak > 0f && punch.Speed < 1f && Time.time > weakUntil && block.weak < punchSpeed)
+            {
+                weakUntil = Time.time + 0.6f;
+                hud.Flash($"HARDER: {block.weak:0.0} of {punchSpeed:0} m/s", 1.5f);
+                hud.Log("punch_weak", block.weak, punchSpeed);
+                stone.Buzz(0.25f, 0.05f);
+            }
+        }
         // A punch still counts for a moment after its fastest point (the arm slows as it stretches out).
         if (Time.time - punchedAt < 0.12f && block.locked && ObstacleRules.InReach(along, Vector3.Dot(hand, block.right), hand.y, speed))
         {
@@ -250,6 +473,7 @@ public class ObstacleCourse : MonoBehaviour
     void Finish(Obstacle o, Verdict v, float margin, float speed)
     {
         o.done = true;
+        if (o.word != null) o.word.SetActive(false);
         if (v == Verdict.Cleared)
         {
             cleared++;
@@ -264,7 +488,7 @@ public class ObstacleCourse : MonoBehaviour
         {
             if (v == Verdict.Hit) hit++; else missed++;
             bool lost = streak.Break();
-            hud.Flash((v == Verdict.Hit ? "hit the ice" : "went around it") + (lost ? ": streak lost" : ""), 1.5f);
+            hud.Flash((v != Verdict.Hit ? "went around it" : o.kind == Kind.Block ? (o.weak > 0f ? $"punch too slow: {o.weak:0.0} of {punchSpeed:0} m/s" : "PUNCH the block") : "hit the ice") + (lost ? ": streak lost" : ""), 1.5f);
         }
 
         bool shatter = v == Verdict.Hit || (o.kind == Kind.Block && v == Verdict.Cleared);
@@ -311,11 +535,18 @@ public class ObstacleCourse : MonoBehaviour
         const float W = ObstacleRules.HalfWidth, tall = 2.3f;
         switch (o.kind)
         {
+            case Kind.High:
+                float mid = (o.right_ - o.left) * 0.5f, wide = o.left + o.right_;
+                Ice(o, new Vector3(mid, ObstacleRules.HighTop * 0.5f, 0f), new Vector3(wide, ObstacleRules.HighTop, 0.35f));
+                Cue(o, new Vector3(mid, ObstacleRules.HighTop, -0.18f), new Vector3(wide, 0.06f, 0.06f)); // the edge to fly over
+                Say(o, "JUMP", new Vector3(0f, 1.1f, -0.2f));
+                break;
             case Kind.Beam:
                 float under = EyeLimit + ObstacleRules.HeadAboveEyes;
                 Ice(o, new Vector3(0f, under + 0.2f, 0f), new Vector3(2f * W, 0.4f, 0.4f));
                 foreach (float x in new[] { -W, W }) Ice(o, new Vector3(x, (under + 0.4f) * 0.5f, 0f), new Vector3(0.35f, under + 0.4f, 0.45f));
                 Cue(o, new Vector3(0f, under - 0.01f, -0.2f), new Vector3(2f * W - 0.4f, 0.05f, 0.05f)); // the edge to stay under
+                Say(o, "SQUAT", new Vector3(0f, under + 0.75f, 0f));
                 break;
             case Kind.Block:
                 Ice(o, new Vector3(0f, 1.15f, 0f), new Vector3(2f * ObstacleRules.BlockHalf - 0.1f, 0.9f, 0.35f), blockMat);
@@ -323,6 +554,7 @@ public class ObstacleCourse : MonoBehaviour
                 foreach (float side in new[] { -1f, 1f }) Slab(o, side * ObstacleRules.BlockHalf, side * W, 1.3f);
                 foreach (float a in new[] { -35f, 25f, 80f }) // crack lines: this one breaks
                     Cue(o, new Vector3(0f, 1.15f, -0.19f), new Vector3(0.5f, 0.025f, 0.02f), a);
+                Say(o, "PUNCH", new Vector3(0f, 1.95f, 0f));
                 break;
             default:
                 float sign = o.kind == Kind.WallLeft ? 1f : -1f;
@@ -331,8 +563,27 @@ public class ObstacleCourse : MonoBehaviour
                 Slab(o, far, sign * W, tall);
                 foreach (float x in new[] { near, far }) // the gap's two edges
                     Cue(o, new Vector3(x, tall * 0.5f, -0.18f), new Vector3(0.05f, tall, 0.05f));
+                Say(o, "LEAN", new Vector3(sign * ObstacleRules.GapCentre, tall + 0.3f, 0f));
                 break;
         }
+    }
+
+    // One word on the obstacle itself: the label above your hand can't be read while you row (test 18: no block was punched).
+    void Say(Obstacle o, string word, Vector3 at)
+    {
+        var text = new GameObject("Word").AddComponent<TextMesh>();
+        text.transform.SetParent(o.root, false);
+        text.transform.localPosition = at;
+        if (font == null) font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = font;
+        text.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        text.text = word;
+        text.fontSize = 72;
+        text.characterSize = 0.045f;
+        text.fontStyle = FontStyle.Bold;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.color = cueOn.color;
+        o.word = text.gameObject;
     }
 
     void Slab(Obstacle o, float from, float to, float height) =>

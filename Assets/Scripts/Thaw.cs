@@ -71,7 +71,9 @@ public class Thaw : MonoBehaviour
     public float bowWave = 0.3f;
 
     [Header("Look and sound")]
-    public bool frozenCoins = true;
+    [Tooltip("Ice around the coins until you row fast near them. Off since 29 Dec: squatting and leaning slow you down, so "
+           + "coins stayed frozen as you passed (9 in test 18), and collecting them felt like a chore.")]
+    public bool frozenCoins = false;
     public bool snowfall = true;
     public bool flowers = true;
     public int flowerCount = 1500;

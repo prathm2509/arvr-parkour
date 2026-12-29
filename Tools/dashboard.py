@@ -116,7 +116,11 @@ def read_workout(path):
     time_s = num(fin[0]["value"]) if fin else float("nan")
     mass = num(picks[0]["value"]) if picks else 5.0
     kcal = num(ticks[-1]["value2"]) if ticks else 0.0
-    marker = next((r for r in rows if r["event"] == "scoring:avg6"), None)
+    marker = next((r for r in rows if r["event"] in ("scoring:avg6", "scoring:obstacles")), None)
+    # Since 29 Dec coins no longer count; the share of ice obstacles cleared does, when they are on.
+    no_coins = marker is not None and marker["event"] == "scoring:obstacles"
+    on = ev("obstacles")
+    ice_total = num(on[0]["value"]) if on else 0
     coins_total = int(num(marker["value2"])) if marker else COINS_ON_COURSE
     end = fin[0] if fin else (rows[-1] if rows else None)
     strokes = int(num(end["rows"])) if end else len(ev("row"))
@@ -136,10 +140,19 @@ def read_workout(path):
     }
     if expected > 0:
         parts["station"] = pct(station_pts, expected)
+    if no_coins:
+        del parts["coins"]
+        if ice_total > 0:
+            cleared = len([r for r in rows if r["event"].startswith("obstacle_cleared")])
+            parts["obstacles"] = pct(cleared, ice_total)
     p1, p2, p3 = ev("score_parts"), ev("score_parts2"), ev("score_parts3")
     if p1 and p2 and p3:  # logged by the game at the finish
         parts = {"coins": num(p1[0]["value"]), "station": num(p1[0]["value2"]), "curls": num(p2[0]["value"]),
                  "rowing": num(p2[0]["value2"]), "intensity": num(p3[0]["value"]), "time": num(p3[0]["value2"])}
+        if no_coins:
+            first = parts.pop("coins")
+            if ice_total > 0:
+                parts["obstacles"] = first
     logged = ev("score")
     score = num(logged[0]["value"]) if (logged and marker) else sum(parts.values()) / len(parts)
     return {
@@ -431,7 +444,7 @@ def build(watch=False):
 
     parts.append('<div class="grid2">')
     parts.append(f'<div class="card"><h2>Score per finished run</h2><p class="what">The average of six parts, each a % of its '
-                 f'target (at most {PART_CAP:.0f}): coins collected; station trials (a lock = 50 + up to 50 for accuracy); '
+                 f'target (at most {PART_CAP:.0f}): ice obstacles cleared (until 29 Dec: coins collected); station trials (a lock = 50 + up to 50 for accuracy); '
                  f'{TARGET_CURLS_10KG:.0f} good 10 kg curls (a too-fast curl takes off a third of one); {TARGET_STROKES:.0f} strokes; '
                  f'{TARGET_KCAL_PER_MIN} kcal per minute; time = 100 x {TARGET_SECONDS:.0f} s / your time. 100 = every target met. '
                  f'Runs before 11 Dec have no calorie data. Hover a point for the parts.</p>{chart_time}</div>')

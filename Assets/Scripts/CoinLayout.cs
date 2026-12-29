@@ -12,6 +12,10 @@ using UnityEngine;
 public class CoinLayout : MonoBehaviour
 {
     public bool jumpArcs = true;
+    [Tooltip("Lift coins onto the arcs. Off with the ice obstacles (29 Dec): there the pads are for passing high walls, not coins.")]
+    public bool liftCoins = true;
+    [Tooltip("What the sign at each pad says.")]
+    public string padText = "JUMP PAD\ncurl a full set, then sling:\nthe pad aims for you";
     [Tooltip("Reach (m) of the launch the arcs are built for: the slingshot's full-power reach.")]
     public float designReach = 30f;
     [Tooltip("Coin centre height above the flying feet (the body capsule is 1.7 m tall).")]
@@ -78,6 +82,7 @@ public class CoinLayout : MonoBehaviour
         {
             foreach (Vector3 original in arc.coins)
             {
+                if (!liftCoins) break;
                 Transform coin = Nearest(all, original);
                 if (coin == null) { Debug.LogWarning("CoinLayout: no coin near " + original); continue; }
                 // Distance along the aim line, and the 45-degree flight height there: y = x (1 - x / R).
@@ -136,7 +141,7 @@ public class CoinLayout : MonoBehaviour
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         label.font = font;
         label.GetComponent<MeshRenderer>().material = font.material;
-        label.text = "JUMP PAD\ncurl a full set, then sling:\nthe pad aims for you";
+        label.text = padText;
         label.fontSize = 64;
         label.characterSize = 0.025f;
         label.anchor = TextAnchor.MiddleCenter;
