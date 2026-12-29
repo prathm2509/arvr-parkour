@@ -51,6 +51,9 @@ public class CoinLayout : MonoBehaviour
         new Arc(new Vector3(53.4f, -0.2f, -3.9f), new Vector3(25.4f, 0f, -3.9f)),
     };
 
+    readonly List<TextMesh> labels = new();
+    public void SetPadText(string text) { padText = text; foreach (TextMesh l in labels) l.text = text; }
+
     readonly List<(Vector3 pad, Vector3 aim)> pads = new();
     public int PadCount => pads.Count;
 
@@ -142,6 +145,7 @@ public class CoinLayout : MonoBehaviour
         label.font = font;
         label.GetComponent<MeshRenderer>().material = font.material;
         label.text = padText;
+        labels.Add(label);
         label.fontSize = 64;
         label.characterSize = 0.025f;
         label.anchor = TextAnchor.MiddleCenter;

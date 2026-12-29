@@ -14,7 +14,7 @@ using UnityEngine;
 // way through a solid wall, takes pictures, and logs what was cleared against what should have been.
 public static class SnowPreview
 {
-    const string Key = "SnowPreview.folder", ObstacleKey = "SnowPreview.obstacles";
+    const string Key = "SnowPreview.folder", ObstacleKey = "SnowPreview.obstacles", RoutineKey = "SnowPreview.routine", RoundsKey = "SnowPreview.rounds";
     const float Fps = 36f;
 
     // The first part of the course, along its coins (x, z).
@@ -44,6 +44,10 @@ public static class SnowPreview
     public static void RunObstacles()
     {
         SessionState.SetBool(ObstacleKey, true);
+        string[] a = Environment.GetCommandLineArgs();
+        int r = Array.IndexOf(a, "-routine"), n = Array.IndexOf(a, "-rounds");
+        SessionState.SetString(RoutineKey, r >= 0 ? a[r + 1] : "AllRound");
+        SessionState.SetInt(RoundsKey, n >= 0 ? int.Parse(a[n + 1]) : 1);
         Run();
     }
 
@@ -92,6 +96,8 @@ public static class SnowPreview
         {
             if (++frame < 10) return;
             loco = UnityEngine.Object.FindFirstObjectByType<LocomotionTechnique>();
+            if (loco == null) return;
+            frame = 0; // the scene is loaded again between two rounds: wait a moment then, too
             thaw = loco.GetComponent<Thaw>();
             row = loco.GetComponent<StoneRow>();
             river = loco.GetComponent<River>();
@@ -145,6 +151,10 @@ public static class SnowPreview
     static ObstacleCourse course;
     static StoneCharger stone;
     static Transform hand;
+    static WorkoutMenu menu;
+    static WorkoutPlan.Level level;
+    static List<(int part, ObstacleRules.Kind kind, Vector2 at)> rides;
+    static int pageWait;
     static int part, padsUsed, through, jumps, stations, forced;
     static float eyes = 1.6f, lean, forward, reach, squatClock, forceClock, stuckClock, worst = -99f, fastestStop;
     static bool wasFlying;
@@ -171,25 +181,29 @@ public static class SnowPreview
             stone = loco.GetComponent<StoneCharger>();
             foreach (OVRCameraRig r in GameObject.FindObjectsByType<OVRCameraRig>(FindObjectsSortMode.None)) { hand = r.rightHandAnchor; r.enabled = false; }
             loco.enabled = true;
+            menu = loco.GetComponent<WorkoutMenu>();
+            padsUsed = 0; squatClock = 0f; wasFlying = false; sideOf.Clear(); eyes = 1.6f; lean = forward = 0f; pageWait = 0; level = null;
+        }
+        if (menu.Open != WorkoutMenu.Page.None || (WorkoutPlan.Round == 0)) { UseMenu(); return; }
+        if (level == null)
+        {
+            level = WorkoutPlan.Now;
+            rides = ObstacleRules.Lay(level);
             walls = new();
             foreach (var (_, pad, towards) in ObstacleRules.Pads)
-                foreach (float d in ObstacleRules.HighAt)
+                for (int k = 0; k < level.wallsPerPad; k++)
                 {
-                    Vector2 way = (towards - pad).normalized, on = pad + way * d;
+                    Vector2 way = (towards - pad).normalized, on = pad + way * ObstacleRules.HighAt[k];
                     var f = new Vector3(way.x, 0f, way.y);
                     walls.Add((new Vector3(on.x, SnowCover.PathHeight(on.x, on.y), on.y), f, Vector3.Cross(Vector3.up, f)));
                 }
-            rig.position += Vector3.forward * 6f;
-            Debug.Log($"SnowPreview: obstacles active {course.Active}, {ObstacleRules.Total} in all");
+            if (WorkoutPlan.Round > 1) rig.position += Vector3.forward * 6f;
+            Debug.Log($"SnowPreview: {WorkoutPlan.Chosen} round {WorkoutPlan.Round} of {WorkoutPlan.Rounds}: {ObstacleRules.Total(level)} obstacles");
         }
         int section = Get<int>(loco, "section");
         if (section > 3)
         {
-            int rides = ObstacleRules.Spots.Length;
-            Debug.Log($"SnowPreview: obstacles cleared {Get<int>(course, "cleared")}, hit {Get<int>(course, "hit")}, missed {Get<int>(course, "missed")}, skipped {Get<int>(course, "skipped")}; meant to clear {rides - rides / 3 + walls.Count} of {ObstacleRules.Total}");
-            Debug.Log($"SnowPreview: {jumps} jumps, {forced} tries to force through a wall, got through {through} times (closest {worst:0.00} m), coins {loco.parkourCounter.coinCount}, stations {stations}, time {loco.parkourCounter.timeCounter:0} s");
-            Done(through == 0 ? 0 : 4);
-            return;
+            return; // the rest or result screen comes up by itself
         }
         part = Mathf.Max(1, section);
         bool air = Get<bool>(loco, "flying");
@@ -232,13 +246,14 @@ public static class SnowPreview
             forceClock += dt;
             forward = Mathf.PingPong(forceClock, 0.9f); // steps up to 0.9 m forward in the real room, and back
             Shot("wall_a_forcing", 4f);
-            if (forceClock > 3f) { forced = 1; forward = 0f; }
+            if (forceClock > 3f) { forced++; forward = 0f; }
         }
         if (jumpHere)
         {
             speed = 0f;
             squatClock += dt;
-            int goal = onPad >= padsUsed ? 2 + padsUsed : 2;
+            int need = level.squatsPerWall, goal = onPad >= padsUsed && !level.oneByOne ? need + padsUsed : need;
+            goal = Mathf.Min(goal, ObstacleRules.MostSquats(need));
             bool last = course.Squats >= goal - 1;
             float t = squatClock % 1.1f;
             eyes = t < 0.5f ? Mathf.MoveTowards(eyes, 1.12f, 1.4f * dt) : Mathf.MoveTowards(eyes, last ? 1.85f : 1.6f, 2.2f * dt);
@@ -250,7 +265,7 @@ public static class SnowPreview
         float away = 99f;
         int n = 0, next = 0;
         var kind = ObstacleRules.Kind.Beam;
-        foreach (var (p, k, at) in ObstacleRules.Spots)
+        foreach (var (p, k, at) in rides)
         {
             n++;
             if (p != section) continue;
@@ -258,7 +273,7 @@ public static class SnowPreview
             if (d > -0.8f && d < away) { away = d; kind = k; next = n; }
         }
         bool act = !air && away < 5f && next % 3 != 0;
-        if (!jumpHere) eyes = Mathf.MoveTowards(eyes, act && kind == ObstacleRules.Kind.Beam ? 1.15f : 1.6f, 1.6f * dt);
+        if (!jumpHere) eyes = Mathf.MoveTowards(eyes, act && kind == ObstacleRules.Kind.Beam ? 1.05f : 1.6f, 1.6f * dt);
         lean = Mathf.MoveTowards(lean, !act ? 0f : kind == ObstacleRules.Kind.WallLeft ? 0.65f : kind == ObstacleRules.Kind.WallRight ? -0.65f : 0f, 1.3f * dt);
         bool punching = act && kind == ObstacleRules.Kind.Block && away < 2.2f;
         reach = Mathf.MoveTowards(reach, punching ? 0.7f : 0.1f, (punching ? 5.5f : 1.5f) * dt);
@@ -289,10 +304,40 @@ public static class SnowPreview
 
         void Shot(string name, float down)
         {
-            if (taken.Add(name)) Take(name, head.position, Quaternion.LookRotation(fwd) * Quaternion.Euler(down, 0f, 0f));
+            if (taken.Add($"r{WorkoutPlan.Round}_{name}")) Take($"r{WorkoutPlan.Round}_{name}", head.position, Quaternion.LookRotation(fwd) * Quaternion.Euler(down, 0f, 0f));
         }
     }
     static Vector2 lastFlat;
+
+    // Presses the menu's own buttons, and takes a picture of every page.
+    static void UseMenu()
+    {
+        head.localPosition = new Vector3(0f, 1.6f, 0f);
+        head.localRotation = Quaternion.identity;
+        if (menu.Open == WorkoutMenu.Page.None) return;
+        pageWait++;
+        if (pageWait == 1 && menu.Open != WorkoutMenu.Page.Pick)
+            Debug.Log($"SnowPreview: round {WorkoutPlan.Round}: cleared {Get<int>(course, "cleared")}, hit {Get<int>(course, "hit")}, missed {Get<int>(course, "missed")}, skipped {Get<int>(course, "skipped")}; meant to clear {rides.Count - rides.Count / 3 + walls.Count} of {ObstacleRules.Total(level)}; {jumps} jumps so far, got through a wall {through} times, coins {loco.parkourCounter.coinCount}, time {loco.parkourCounter.timeCounter:0} s");
+        string page = $"menu_{menu.Open}_{WorkoutPlan.Round}";
+        if (pageWait == 12) { Take(page + "_a", head.position, rig.rotation * Quaternion.Euler(6f, 0f, 0f)); }
+        if (menu.Open == WorkoutMenu.Page.Pick && pageWait == 14)
+        {
+            menu.Choose((WorkoutPlan.Routine)Enum.Parse(typeof(WorkoutPlan.Routine), SessionState.GetString(RoutineKey, "AllRound")));
+            menu.SetRounds(SessionState.GetInt(RoundsKey, 1));
+        }
+        if (menu.Open == WorkoutMenu.Page.Pick && pageWait == 20) Take(page + "_b_chosen", head.position, rig.rotation * Quaternion.Euler(6f, 0f, 0f));
+        if (pageWait < 26) return;
+        pageWait = 0;
+        if (menu.Open == WorkoutMenu.Page.Pick) { menu.Begin(); rig.position += Vector3.forward * 6f; }
+        else if (menu.Open == WorkoutMenu.Page.Rest) { Debug.Log($"SnowPreview: rest screen after round {WorkoutPlan.Round}"); menu.GoNow(); }
+        else
+        {
+            WorkoutPlan.Work w = WorkoutPlan.Total;
+            Debug.Log($"SnowPreview: result screen: {w.squats} squats, {w.jumps} jumps, {w.punches} punches, {w.cleared} of {w.met} cleared, {w.seconds:0} s in {WorkoutPlan.Rounds} rounds");
+            Debug.Log($"SnowPreview: got through a wall {through} times in all");
+            Done(through == 0 ? 0 : 4);
+        }
+    }
 
     static float WallAhead(Vector3 feet)
     {

@@ -171,6 +171,9 @@ public class LocomotionTechnique : MonoBehaviour
     int hoopDoneSection = -1;
     LockKeyStation lockKey;
     PinStation pin;
+    Hills hills;
+    WorkoutMenu menu;           // pick a routine and rounds; rest between rounds; the result (29 Dec)
+    float usualKick, finishedAt = -1f;
     ObstacleCourse obstacles;   // ice beams, side walls and blocks (29 Dec); thumbstick UP before the start switches them
     bool StationActive => hoop.Active || (lockKey != null && lockKey.Active) || (pin != null && pin.Active);
     CapsuleCollider body;
@@ -313,12 +316,12 @@ public class LocomotionTechnique : MonoBehaviour
         if (ObstacleCourse.Wanted)
         {
             layout.liftCoins = false; // with the ice obstacles, the pads are for passing high walls
-            layout.padText = "JUMP PAD\nsquat 2 to 5 times, then JUMP\n(or curl, then sling)";
+            layout.padText = "JUMP PAD"; // ApplyWorkout says how many squats this round asks for
         }
         layout.Apply(parkourCounter);
 
         // Rolling hills on the flat stretches.
-        Hills hills = GetComponent<Hills>();
+        hills = GetComponent<Hills>();
         if (hills == null) hills = gameObject.AddComponent<Hills>();
         hills.Build();
 
@@ -346,11 +349,15 @@ public class LocomotionTechnique : MonoBehaviour
         if (obstacles.Active) hud.ObstacleScore = () => obstacles.Result;
         hud.ModeText = obstacles.Active ? "ice obstacles ON (thumbstick up: off)" : "ice obstacles OFF (thumbstick up: on)";
 
-        // The course version: runs are only compared with runs on the same course. Frozen coins change the rules,
-        // so a Thaw run is its own course version ("t1"). "c0": without obstacles, but coins no longer count (29 Dec).
-        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "") + (obstacles.Active ? "o2" : "c0");
-        hud.Log("course:" + course, 0f);
-        ghost.course = course;
+        // The menu, the rounds and what each of them changes (WorkoutPlan).
+        usualKick = row.kick;
+        menu = GetComponent<WorkoutMenu>();
+        if (menu == null) menu = gameObject.AddComponent<WorkoutMenu>();
+        menu.Init(hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor);
+        menu.Started += () => { if (obstacles.Active) obstacles.Lay(WorkoutPlan.Now); ApplyWorkout(); ghost.SetCourse(ghost.course); };
+        menu.NextRound += () => StartCoroutine(LoadAgain(() => WorkoutPlan.NextRound()));
+        menu.NewWorkout += () => StartCoroutine(LoadAgain(WorkoutPlan.Reset));
+        ApplyWorkout();
         ghost.scoreProvider = () => hud.Score(true, parkourCounter != null ? parkourCounter.timeCounter : 0f).total;
         ghost.Init(parkourCounter, hmd.transform, rig.leftHandAnchor, rig.rightHandAnchor);
 
@@ -378,9 +385,52 @@ public class LocomotionTechnique : MonoBehaviour
         HideAim();
     }
 
+    // What this round of the chosen routine changes: the pull, the signs, and which best run you race.
+    // The course version: runs are only compared with runs on the same course. "t1" = Thaw is on; "c0" = no obstacles, and
+    // coins don't count; "o3" = obstacles with solid walls (o1 and o2 were earlier versions), then the routine and the round.
+    void ApplyWorkout()
+    {
+        string course = $"r{river.Count}h{hills.Count}p{layout.PadCount}" + (thaw.Active ? "t1" : "") + (obstacles.Active ? "o3" + WorkoutPlan.Suffix : "c0");
+        ghost.course = course;
+        hud.Log("course:" + course, WorkoutPlan.Round, WorkoutPlan.Rounds);
+        if (!obstacles.Active) return;
+        WorkoutPlan.Level level = WorkoutPlan.Now;
+        row.kick = usualKick * level.pull;
+        layout.SetPadText($"JUMP PAD\nsquat {level.squatsPerWall}{(level.oneByOne ? "" : " or more")} times, then JUMP\n(or curl, then sling)");
+        thaw.allowOverlook = WorkoutPlan.Round >= WorkoutPlan.Rounds;
+    }
+
+    // Load the course again (it is winter again) after a fade: for the next round, or a new workout.
+    System.Collections.IEnumerator LoadAgain(System.Action before)
+    {
+        if (thaw != null && thaw.Active) yield return thaw.FadeOut(0.4f);
+        before();
+        UnityEngine.SceneManagement.SceneManager.LoadScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex);
+    }
+
+    // The menu before the run, and the rest or result screen a moment after the finish.
+    void UpdateMenu(float dt)
+    {
+        if (!obstacles.Active) return;
+        if (WorkoutPlan.Round == 0 && menu.Open == WorkoutMenu.Page.None && !picked && Time.timeSinceLevelLoad > 0.7f) menu.ShowPick();
+        if (finishedAt > 0f && Time.time - finishedAt > 3f && menu.Open == WorkoutMenu.Page.None)
+        {
+            finishedAt = -1f;
+            WorkoutPlan.Work work = obstacles.Done(row.Strokes, stone.CurlsCounted, parkourCounter.timeCounter);
+            string letter = WorkoutPlan.Infos[(int)WorkoutPlan.Chosen].letter;
+            PlayerPrefs.SetString("workout_last_" + letter, $"last: round {WorkoutPlan.Round} in {(int)work.seconds / 60}:{(int)work.seconds % 60:00}, {work.cleared} of {work.met} cleared");
+            PlayerPrefs.Save();
+            hud.Log("round_done:" + WorkoutPlan.Chosen, WorkoutPlan.Round, WorkoutPlan.Rounds);
+            if (WorkoutPlan.FinishRound(work)) menu.ShowRest(work); else menu.ShowResult(WorkoutPlan.Total);
+        }
+        menu.Tick(dt);
+        hud.Quiet = menu.Open != WorkoutMenu.Page.None;
+    }
+
     void Update()
     {
         float dt = Mathf.Min(Time.deltaTime, 0.05f);
+        UpdateMenu(dt);
         UpdateStoneHand();
 
         // Rowing pauses only while you hold a T in the station task (between touching "start" and "done"),
@@ -473,7 +523,7 @@ public class LocomotionTechnique : MonoBehaviour
 
             if (triggerBrakes && (pressed || freePressed) && !row.IsPulling) hud.Log("brake_trigger", rowVelocity.magnitude);
 
-            if (pressed && picked && !row.IsPulling && !stopHeld)
+            if (pressed && picked && !row.IsPulling && !stopHeld && menu.Open == WorkoutMenu.Page.None)
             {
                 if (stone.Charge >= minLaunchCharge) StartAim();
                 // Without power the trigger just brakes; explain only on a jump pad, where you'd want to launch.
@@ -485,7 +535,7 @@ public class LocomotionTechnique : MonoBehaviour
             bool braking = stopHeld || triggerBrake;
             row.brakeHeld = braking;
             float slopeAccel = !grounded ? 0f : -grade * 9.81f * (grade > 0f ? slopeGravityUphill : slopeGravity);
-            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !braking, false, slopeAccel);
+            rowVelocity = row.Tick(dt, push, buzz, picked && !aiming && !Shaking && !braking && section < 4 && menu.Open == WorkoutMenu.Page.None, false, slopeAccel);
             // The high ice walls are solid: slow down and stop in front of them.
             Vector3 held = obstacles.Hold(BodyFeet(), rowVelocity);
             if ((held - rowVelocity).sqrMagnitude > 1e-6f) { rowVelocity = held; row.SetVelocity(held); }
@@ -517,6 +567,7 @@ public class LocomotionTechnique : MonoBehaviour
                         if (thaw != null) thaw.OnLaunch(BodyFeet(), spent / stone.Capacity); // a wave of spring
                         Launch(v);
                         hud.OnLaunch(reach, spent);
+                        obstacles.CountSling();
                     }
                     else
                     {
@@ -552,7 +603,7 @@ public class LocomotionTechnique : MonoBehaviour
         vignette.Tick(dt, flying ? velocity.magnitude : rowVelocity.magnitude);
         ghost.Tick();
         UpdateArmVisuals();
-        monitor.Tick(dt, flying ? 0f : rowVelocity.magnitude, busyWithTask, picked, started);
+        monitor.Tick(dt, flying ? 0f : rowVelocity.magnitude, busyWithTask, picked && !hud.Quiet, started);
         // Thaw melts only where you're fast: your rowing speed, or the flight's speed across the ground.
         if (thaw != null) thaw.Motion(flying ? new Vector2(velocity.x, velocity.z).magnitude : rowVelocity.magnitude, flying, inRiver);
         UpdateFatigueModeSwitch();
@@ -592,6 +643,13 @@ public class LocomotionTechnique : MonoBehaviour
     // After picking: the dumbbell follows the sagging, lagging weight point of your hand.
     void UpdateDumbbell(bool started)
     {
+        if (menu != null && menu.Open == WorkoutMenu.Page.Pick) return; // the stones come after the menu
+        if (!picked && WorkoutPlan.Round > 1 && Time.timeSinceLevelLoad > 0.7f)
+        {
+            stand.Pick(WorkoutPlan.Stone, stone); // the next round: the same stone, straight away
+            OnPicked();
+            hud.Flash($"ROUND {WorkoutPlan.Round} OF {WorkoutPlan.Rounds}: go!", 5f);
+        }
         if (!picked)
         {
             Vector3 headLocal = transform.InverseTransformPoint(hmd.transform.position);
@@ -663,6 +721,7 @@ public class LocomotionTechnique : MonoBehaviour
     void OnPicked()
     {
         picked = true;
+        WorkoutPlan.Stone = stand.HeldIndex;
         stone.mass = stand.HeldMass;
         stone.rumbleAmplitude = stand.RumbleAmplitude;
         hideStandAt = Time.time + 0.6f;
@@ -713,6 +772,7 @@ public class LocomotionTechnique : MonoBehaviour
         {
             beat.SetSection(0);
             pace.Stop();
+            finishedAt = Time.time; // the rest or result screen follows (UpdateMenu)
             if (thaw != null) thaw.OnFinish(); // the finish tree blooms with the run's effort
             return;
         }
@@ -951,6 +1011,7 @@ public class LocomotionTechnique : MonoBehaviour
         float c = stone.Charge;
         if (c < minLaunchCharge || length < pullClick) return false; // no power or too short a pull: no launch
         reach = SampleReach(c);
+        if (padLocked) reach = Mathf.Min(reach, obstacles.MostReach);
 
         // Projectile: speed^2 = g * reach-at-45-degrees; the chosen angle then sets the real range.
         float speed = Mathf.Sqrt(gravity * reach);
@@ -1219,7 +1280,7 @@ public class LocomotionTechnique : MonoBehaviour
         float each = Mathf.Sqrt(gravity * reach * 0.5f); // forward and up: 45 degrees
         Vector3 v = aim * each + Vector3.up * each;
         bool enough = walls > 0;
-        if (obstacles.TookOff && !enough) hud.Flash("1 more squat first: this jump wouldn't clear the wall", 2.5f);
+        if (obstacles.TookOff && !enough) hud.Flash("not enough squats yet: this jump wouldn't clear the wall", 2.5f);
         if (obstacles.TookOff && enough)
         {
             showingPadArc = false;

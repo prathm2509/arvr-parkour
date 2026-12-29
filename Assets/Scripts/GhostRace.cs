@@ -59,6 +59,9 @@ public class GhostRace : MonoBehaviour
         MakeGhost();
     }
 
+    // The course changed before the run (another routine or round was picked): race the best run of that one.
+    public void SetCourse(string name) { course = name; LoadBest(); }
+
     // Call once per frame.
     public void Tick()
     {

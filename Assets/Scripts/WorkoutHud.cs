@@ -44,6 +44,7 @@ public class WorkoutHud : MonoBehaviour
     public string StationText = "";   // set by LocomotionTechnique while a station task runs
     public string ObstacleText = "";  // the ice obstacles' streak (set by LocomotionTechnique)
     public string ModeText = "";      // shown while you pick a stone
+    public bool Quiet;                // the workout menu is open: hide the label
     public Func<(int cleared, int total)> ObstacleScore; // ice obstacles cleared so far (set by LocomotionTechnique; null = none)
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
@@ -160,6 +161,8 @@ public class WorkoutHud : MonoBehaviour
         }
 
         if (label == null || stoneHand == null) return;
+        if (labelRoot.gameObject.activeSelf == Quiet) labelRoot.gameObject.SetActive(!Quiet);
+        if (Quiet) return;
         labelRoot.position = stoneHand.position + Vector3.up * labelHeight;
         Vector3 look = labelRoot.position - head.position;
         if (look.sqrMagnitude > 1e-4f) labelRoot.rotation = Quaternion.LookRotation(look, Vector3.up);

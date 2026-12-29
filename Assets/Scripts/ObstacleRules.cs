@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 // The rules of the ice obstacles, without any scene objects, so they can be tested on a laptop
@@ -57,7 +58,7 @@ public static class ObstacleRules
         },
     };
 
-    // Where the obstacles you ride through stand, about one every 10 m (12 m on the long downhill). None on the hills, near
+    // The fixed course of version 26 (the All-round routine, round 1): where the obstacles you ride through stand, about one every 10 m (12 m on the long downhill). None on the hills, near
     // the stations and banners, or where a jump from a pad would carry you over them: in the first version (29 Dec) six of
     // eleven were flown over.
     public static readonly (int part, Kind kind, Vector2 at)[] Spots =
@@ -105,7 +106,80 @@ public static class ObstacleRules
     public static readonly float[] HighAt = { 5f, 12f, 20f }; // metres from the pad
     public const float HighTop = 1.9f;                        // your feet must be above this to clear one
 
-    public static int Total => Spots.Length + Pads.Length * HighAt.Length;
+    // ---- laying out a round (29 Dec, for the workout menu)
+
+    // Stretches of each part (metres along its path) without obstacles: hills, the banner at the start, the station.
+    // (The stretch after a jump pad is kept free in Free().)
+    static readonly (int part, float from, float to)[] Kept =
+    {
+        (1, -9f, 8f), (1, 53f, 79f), (1, 137f, 170f), (1, 187f, 200f), (1, 210.5f, 999f),
+        (2, -9f, 22f), (2, 25f, 42f), (2, 176f, 999f),
+        (3, -9f, 8f), (3, 147f, 999f),
+    };
+
+    // How far behind a pad the course stays free: where a jump could still carry you, plus room to see the next obstacle.
+    public static float ClearAfterPad(WorkoutPlan.Level level) => level.oneByOne && level.wallsPerPad == 1 ? 21f : 38.5f;
+
+    static bool Free(int part, float s, float afterPad)
+    {
+        foreach (var (p, from, to) in Kept) if (p == part && s > from && s < to) return false;
+        foreach (var (p, pad, _) in Pads)
+        {
+            if (p != part) continue;
+            float at = Project(p, pad, out _, out _, out _);
+            if (s > at - 5f && s < at + afterPad) return false;
+        }
+        return true;
+    }
+
+    // The place on a part's path, s metres from its start.
+    public static Vector2 At(int part, float s, out Vector2 dir)
+    {
+        Vector2[] path = Paths[part - 1];
+        dir = (path[1] - path[0]).normalized;
+        for (int i = 0; i + 1 < path.Length; i++)
+        {
+            Vector2 d = path[i + 1] - path[i];
+            dir = d.normalized;
+            if (s <= d.magnitude) return path[i] + dir * Mathf.Max(0f, s);
+            s -= d.magnitude;
+        }
+        return path[^1];
+    }
+
+    // All obstacles you ride through in one round (the high walls behind the jump pads come on top).
+    public static List<(int part, Kind kind, Vector2 at)> Lay(WorkoutPlan.Level level)
+    {
+        var list = new List<(int, Kind, Vector2)>();
+        if (level.order == null) { list.AddRange(Spots); return list; }
+        int next = 0;
+        for (int part = 1; part <= 3; part++)
+        {
+            float length = 0f;
+            Vector2[] path = Paths[part - 1];
+            for (int i = 0; i + 1 < path.Length; i++) length += (path[i + 1] - path[i]).magnitude;
+            float last = -99f;
+            for (float s = 0f; s < length; s += 0.25f)
+            {
+                bool downhill = part == 3 && s > 22f && s < 72f; // you're at top speed there
+                if (s - last < level.spacing + (downhill ? 2.5f : 0f) || !Free(part, s, ClearAfterPad(level))) continue;
+                list.Add((part, level.order[next++ % level.order.Length], At(part, s, out _)));
+                last = s;
+            }
+        }
+        return list;
+    }
+
+    public static int Total(WorkoutPlan.Level level) => Lay(level).Count + Pads.Length * level.wallsPerPad;
+
+    // How far a pad jump goes with these squats, when the first wall takes `need` of them (2 = the table below as it is).
+    // oneByOne: a jump never carries you over more than one wall, however many squats you saved (the Power routine).
+    public static float ReachFor(int squats, int need, bool oneByOne = false)
+    {
+        int step = Mathf.Clamp(squats - (need - 2), 0, SquatReach.Length - 1);
+        return SquatReach[oneByOne ? Mathf.Min(step, 2) : step];
+    }
+    public static int MostSquats(int need) => SquatReach.Length - 1 + need - 2;
 
     // Shape (m), measured from the obstacle's centre line. All obstacles are 7 m wide: going around one is a miss.
     public const float HalfWidth = 3.5f;
@@ -169,7 +243,6 @@ public static class ObstacleRules
     // Jumping from a pad, charged by squats: how far you fly (m) after 0, 1, 2 ... squats, at 45 degrees. Two squats clear
     // the first high wall, three the second, four the third; five also fly furthest.
     public static readonly float[] SquatReach = { 0f, 6f, 10f, 17f, 25f, 30f };
-    public static int MaxSquats => SquatReach.Length - 1;
 
     // Height of your feet x metres into a 45 degree flight with this reach.
     public static float FlightHeight(float reach, float x) => reach <= 0f || x < 0f || x > reach ? 0f : x * (1f - x / reach);
@@ -218,6 +291,7 @@ public static class ObstacleRules
     // Standing height is only learned while the head is still, so jumping or stretching doesn't change it.
     public class Body
     {
+        public int most = 5;                         // squats you can save up
         public float down = 0.80f, up = 0.92f, jumpRise = 0.07f, jumpSpeed = 0.6f;
         public float Standing { get; private set; }
         public int Charge { get; private set; }     // squats saved up for the next jump
@@ -244,15 +318,15 @@ public static class ObstacleRules
                 low = false;
                 Squatted = true;
                 Total++;
-                Charge = Mathf.Min(Charge + 1, MaxSquats);
+                Charge = Mathf.Min(Charge + 1, most);
             }
 
             if (!inJump && eyes > Standing + jumpRise && vel > jumpSpeed) { inJump = true; TookOff = true; }
             else if (inJump && eyes < Standing + 0.03f) inJump = false;
         }
 
-        // Use up the saved squats for a jump. Returns how many there were.
-        public int Spend() { int n = Charge; Charge = 0; return n; }
+        // Use up saved squats for a jump (all of them, or at most `n`). Returns how many were used.
+        public int Spend(int n = 99) { n = Mathf.Min(n, Charge); Charge -= n; return n; }
     }
 
     // A punch: the stone hand moves away from your head, forward, much faster than the forward swing between two rowing

@@ -805,7 +805,7 @@ public class Thaw : MonoBehaviour
     // Returns true while you're up there (or fading), so LocomotionTechnique holds you still.
     public bool UpdateOverlook(bool stopPressed)
     {
-        if (!Active || !finished || !hasOverlook) return OverlookActive || fading;
+        if (!Active || !finished || !hasOverlook || !allowOverlook) return OverlookActive || fading;
         if (!prompted && Time.time - finishTime > 5f)
         {
             prompted = true;
@@ -840,6 +840,11 @@ public class Thaw : MonoBehaviour
         yield return Fade(1f, 0f, 0.35f);
         fading = false;
     }
+
+    // Fade to black (before the scene is loaded again for the next round).
+    public IEnumerator FadeOut(float seconds) => Fade(0f, 1f, seconds);
+    [Tooltip("The view from above after the finish (off between two rounds).")]
+    public bool allowOverlook = true;
 
     IEnumerator Fade(float from, float to, float seconds)
     {

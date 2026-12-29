@@ -30,7 +30,9 @@ public class ObstacleCourse : MonoBehaviour
         set { PlayerPrefs.SetInt(PrefKey, value ? 1 : 0); PlayerPrefs.Save(); }
     }
 
-    [Tooltip("To pass a beam, your eyes must come down to this share of their standing height (0.78 = about 35 cm lower).")]
+    WorkoutPlan.Level level = WorkoutPlan.For(WorkoutPlan.Routine.AllRound, 1); // this round of the chosen routine (WorkoutPlan)
+
+    [Tooltip("Set by the routine. To pass a beam, your eyes must come down to this share of their standing height (0.78 = about 35 cm lower).")]
     [Range(0.55f, 0.95f)] public float beamEyeShare = 0.78f;
     [Tooltip("Forward hand speed (m/s) that counts as a punch. The swing between rowing pulls stays under about 2.5, "
            + "the real punches of 29 Dec reached 3 to 4.5.")]
@@ -92,9 +94,19 @@ public class ObstacleCourse : MonoBehaviour
     // Set by LocomotionTechnique: you stand on a jump pad or in front of a high wall and could take off.
     public bool OnPad { get; set; }
     public int Squats => bodyRules.Charge;
-    public float SquatReach => ObstacleRules.SquatReach[bodyRules.Charge];  // how far a real jump would carry you now (m)
+    public float SquatReach => ObstacleRules.ReachFor(bodyRules.Charge, level.squatsPerWall, level.oneByOne);  // how far a real jump would carry you now (m)
+    public float MostReach => level.oneByOne ? ObstacleRules.SquatReach[2] : 99f; // Power, Endurance: one wall per jump, also with the slingshot
     public bool TookOff => bodyRules.TookOff;                               // you really jumped, this frame
-    public int SpendSquats() => bodyRules.Spend();
+    public int SpendSquats() { jumps++; return bodyRules.Spend(level.oneByOne ? level.squatsPerWall : 99); } // one by one: extra squats stay saved
+    public void CountSling() => jumps++;
+    int jumps, punches;
+
+    // What you did in this round (for the rest and result screens).
+    public WorkoutPlan.Work Done(int pulls, int curls, float seconds) => new()
+    {
+        pulls = pulls, curls = curls, seconds = seconds, squats = bodyRules.Total, jumps = jumps, punches = punches,
+        cleared = cleared, met = obstacles.Count
+    };
 
     // ---- the solid high walls (LocomotionTechnique asks, for rowing, walking and flying)
 
@@ -182,15 +194,14 @@ public class ObstacleCourse : MonoBehaviour
         return wallsNow = ObstacleRules.WallsCleared(SquatReach, distances.ToArray());
     }
     int wallsNow, wallsLeft;
-    public (int cleared, int total) Result => (cleared, ObstacleRules.Total);
+    public (int cleared, int total) Result => (cleared, obstacles.Count);
 
     // ground: the height of the ground at a point whose y is a guess (LocomotionTechnique's own ground check).
     public void Init(Transform rigRoot, Transform headTransform, StoneCharger charger, WorkoutHud workoutHud, ParkourCounter counter, Func<Vector3, float> ground)
     {
         rig = rigRoot; head = headTransform; stone = charger; hud = workoutHud; groundAt = ground;
         Active = Wanted;
-        hud.Log("obstacles", Active ? ObstacleRules.Total : 0f, beamEyeShare);
-        if (!Active) return;
+        if (!Active) { hud.Log("obstacles", 0f); return; }
 
         Shader ice = Resources.Load<Shader>("Thaw/ThawIce");
         if (ice == null) ice = Shader.Find("Sprites/Default");
@@ -199,18 +210,8 @@ public class ObstacleCourse : MonoBehaviour
         cueOff = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.3f, 0.08f, 0.25f, 0.9f) };
         cueOn = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.05f, 0.6f, 1f) };        // lit: magenta, on nothing else in the course
 
-        foreach (var (part, kind, at) in ObstacleRules.Spots)
-        {
-            float s = ObstacleRules.Project(part, at, out Vector2 dir, out Vector2 on, out _);
-            Add(part, kind, s, on, dir);
-        }
-        foreach (var (part, pad, towards) in ObstacleRules.Pads)
-            foreach (float d in ObstacleRules.HighAt)
-            {
-                Vector2 dir = (towards - pad).normalized, on = pad + dir * d;
-                Add(part, Kind.High, ObstacleRules.Project(part, on, out _, out _, out _), on, dir);
-            }
-        PlaceCoins(counter);
+        pcounter = counter;
+        Lay(WorkoutPlan.Now);
         for (int i = 0; i < shards.Length; i++)
         {
             Transform t = Box(null, "IceShard", Vector3.zero, Vector3.one * 0.1f, iceMat).transform;
@@ -218,6 +219,32 @@ public class ObstacleCourse : MonoBehaviour
             shards[i].t = t;
         }
         MakeSounds();
+    }
+
+    ParkourCounter pcounter;
+
+    // Set up the course for a round of a routine. Called at the start, and again when you pick one in the menu.
+    public void Lay(WorkoutPlan.Level round)
+    {
+        if (!Active) return;
+        foreach (Obstacle o in obstacles) if (o.root != null) Destroy(o.root.gameObject);
+        obstacles.Clear();
+        level = round;
+        beamEyeShare = level.beam;
+        bodyRules.most = ObstacleRules.MostSquats(level.squatsPerWall);
+        foreach (var (part, kind, at) in ObstacleRules.Lay(level))
+        {
+            float s = ObstacleRules.Project(part, at, out Vector2 dir, out Vector2 on, out _);
+            Add(part, kind, s, on, dir);
+        }
+        foreach (var (part, pad, towards) in ObstacleRules.Pads)
+            for (int k = 0; k < level.wallsPerPad; k++)
+            {
+                Vector2 dir = (towards - pad).normalized, on = pad + dir * ObstacleRules.HighAt[k];
+                Add(part, Kind.High, ObstacleRules.Project(part, on, out _, out _, out _), on, dir);
+            }
+        PlaceCoins(pcounter);
+        hud.Log("obstacles", obstacles.Count, beamEyeShare);
         Debug.Log($"ObstacleCourse: {obstacles.Count} ice obstacles, {placedCoins} coins in the gaps");
     }
 
@@ -249,11 +276,13 @@ public class ObstacleCourse : MonoBehaviour
     // ------------------------------------------------------------------ coins
 
     int placedCoins;
+    bool coinsShrunk;
 
     // The course's coins (all of them, still in their own parts) are lined up through the gaps: one in the middle of the gap
     // and the rest just behind it. They are smaller, so they fit, and lose their glow, which hid the gap.
     void PlaceCoins(ParkourCounter pc)
     {
+        placedCoins = 0;
         if (pc == null) return;
         GameObject[] sets = { pc.firstCoins, pc.secondCoins, pc.finalCoins };
         for (int part = 1; part <= 3; part++)
@@ -266,13 +295,14 @@ public class ObstacleCourse : MonoBehaviour
                 if (!t.CompareTag("coin")) continue;
                 Obstacle o = through[n % through.Count];
                 o.coins.Add((t, n / through.Count * 1.2f + (o.kind == Kind.Block ? 1f : 0f))); // a block's coins are behind it
-                t.localScale *= 0.55f;
+                if (!coinsShrunk) t.localScale *= 0.55f;
                 if (t.GetComponent("Halo") is Behaviour glow) glow.enabled = false;
                 n++;
             }
             placedCoins += n;
             foreach (Obstacle o in through) MoveCoins(o);
         }
+        coinsShrunk = true;
     }
 
     void MoveCoins(Obstacle o)
@@ -362,7 +392,7 @@ public class ObstacleCourse : MonoBehaviour
         TickPunch(dt, hand, rel, nearest, speed);
         Status = $"<color=#8FD3FF>ICE</color> {cleared} of {cleared + hit + missed}   streak <color=#FFD54A>{streak.Now}</color>  best {streak.Best}";
         if (Squats > 0 || OnPad)
-            Status += $"\nSQUATS <color=#FF8C1A>{new string('|', Squats)}{new string('.', ObstacleRules.MaxSquats - Squats)}</color>  " + JumpText();
+            Status += $"\nSQUATS <color=#FF8C1A>{new string('|', Squats)}{new string('.', Mathf.Max(0, bodyRules.most - Squats))}</color>  " + JumpText();
     }
 
     float EyeLimit => ObstacleRules.BeamEyeLimit(bodyRules.Standing > 0f ? bodyRules.Standing : 1.55f, beamEyeShare);
@@ -370,8 +400,8 @@ public class ObstacleCourse : MonoBehaviour
     // What a real jump from a pad would do now.
     string JumpText()
     {
-        if (Squats < 2) return $"squat {2 - Squats} more to jump a wall";
-        return OnPad ? $"JUMP: clears {wallsNow} of {wallsLeft}" : $"= {ObstacleRules.WallsCleared(SquatReach)} of 3 walls";
+        if (Squats < level.squatsPerWall) return $"squat {level.squatsPerWall - Squats} more to jump a wall";
+        return OnPad ? $"JUMP: clears {wallsNow} of {wallsLeft}" : "ready to jump a wall";
     }
 
     void MeasureBody(float dt)
@@ -397,7 +427,7 @@ public class ObstacleCourse : MonoBehaviour
             float ahead = ObstacleRules.Project(part, pad, out _, out _, out _) - me;
             if (ahead > 0f && ahead < 16f) near = true;
         }
-        if (near && !padSeen) hud.Flash("JUMP PAD: squat 2 to 5 times, then really JUMP", 4f);
+        if (near && !padSeen) hud.Flash($"JUMP PAD: squat at least {level.squatsPerWall} times, then really JUMP", 4f);
         padSeen = near;
     }
 
@@ -477,6 +507,7 @@ public class ObstacleCourse : MonoBehaviour
         if (v == Verdict.Cleared)
         {
             cleared++;
+            if (o.kind == Kind.Block) punches++;
             streak.Clear();
             if (audioSource != null)
             {
