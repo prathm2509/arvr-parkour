@@ -83,10 +83,10 @@ public class ObstacleCourse : MonoBehaviour
 
         Shader ice = Resources.Load<Shader>("Thaw/ThawIce");
         if (ice == null) ice = Shader.Find("Sprites/Default");
-        iceMat = new Material(ice) { color = new Color(0.62f, 0.84f, 1f, 0.55f) };
-        blockMat = new Material(ice) { color = new Color(1f, 0.62f, 0.3f, 0.7f) };  // orange = hit this one
-        cueOff = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.75f, 0.68f, 0.35f, 0.7f) };
-        cueOn = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.9f, 0.15f, 1f) };
+        iceMat = new Material(ice) { color = new Color(0.08f, 0.32f, 0.72f, 0.8f) };   // deep blue: pale ice vanished against the white snow
+        blockMat = new Material(ice) { color = new Color(0.9f, 0.25f, 0.03f, 0.9f) };  // deep orange = hit this one
+        cueOff = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.3f, 0.08f, 0.25f, 0.9f) };
+        cueOn = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.05f, 0.6f, 1f) };        // lit: magenta, on nothing else in the course
 
         foreach (var (kind, at) in ObstacleRules.Spots)
         {
