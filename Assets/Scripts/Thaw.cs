@@ -8,6 +8,8 @@ using UnityEngine;
 //              on land, waterMeltSpeed (2.4 m/s) in a river (water drag slows everyone), while you are rowing (a
 //              stroke in the last 2.5 s) or flying from the slingshot. Standing, curling, rowing slowly or rolling
 //              downhill without rowing melts nothing, and the ground you crossed slowly stays frozen.
+//   SNOW:      (29 Dec) real depth now (SnowCover): any rowing presses a groove into it and heaps it up beside you, and
+//              every pull throws snow (SnowSpray); only fast rowing ploughs down to the ground and melts it.
 //   SPRING:    while you're fast, a strip of spring opens around you: 4 m to each side at the threshold, 12 m at top
 //              speed. Snow melts into the course's own colours, flowers open, birds sing. What melts stays melted
 //              (your fast stretches become a green trail through the white valley).
@@ -19,7 +21,8 @@ using UnityEngine;
 //              your trail (with a fade, and back again).
 //   STUDY:     meltGain scales how wide the world melts for the same speed (honest 1, generous 1.5, stingy 0.67). Logged.
 //
-// How it works: one top-down "melt map" texture over the course (red = snow melted, green = ice melted). The
+// How it works: one top-down "melt map" texture over the course (red = snow melted, green = ice melted, blue = snow
+// pressed down or heaped up). The
 // scenery gets a winter shader that reads it (Resources/Thaw). Only the scenery groups (Environment/terrain,
 // Environment/decorations, the added hills) are changed; coins, banners and stations keep their look.
 // LocomotionTechnique adds this component, calls Init once the course is built, asks it about coins and rivers, and
@@ -51,14 +54,27 @@ public class Thaw : MonoBehaviour
     public float slushDrag = 1.5f;
     [Tooltip("Effort points over a whole run for the finish tree to bloom fully (about 120 strokes and 30 heavy curls).")]
     public float bloomEffort = 160f;
-    [Tooltip("How much snow lies on roads (0-1), so the road stays visible.")]
-    public float roadSnow = 0.35f;
+    [Tooltip("Painted snow on roads beyond the deep snow (0-1).")]
+    public float farRoadSnow = 0.9f;
+
+    [Header("Deep snow and your trench (29 Dec)")]
+    public bool deepSnow = true;
+    [Tooltip("Half the width of your trench (m) when slow and at top speed.")]
+    public float slowTrench = 0.8f;
+    public float fastTrench = 1.5f;
+    [Tooltip("How far slow rowing presses the snow down (0-1). It stays white: only fast rowing melts.")]
+    [Range(0f, 1f)] public float slowPress = 0.65f;
+    [Tooltip("How far ahead of you (m) the trench opens, slow and at top speed. Closer than this you'd hardly see it while rowing.")]
+    public float slowReach = 1.4f;
+    public float fastReach = 2.4f;
+    [Tooltip("Height (m) of the wave of snow you push at top speed.")]
+    public float bowWave = 0.3f;
 
     [Header("Look and sound")]
     public bool frozenCoins = true;
     public bool snowfall = true;
     public bool flowers = true;
-    public int flowerCount = 1400;
+    public int flowerCount = 1500;
     [Range(0f, 1f)] public float birdVolume = 0.35f;
 
     [Header("Debug (read only)")]
@@ -74,7 +90,8 @@ public class Thaw : MonoBehaviour
     public float MeltedPercent => meltedPercent; // share of the course area thawed
     public bool OverlookActive { get; private set; }
 
-    const int N = 512; // melt map resolution (pixels per side)
+    const int N = 1024;     // melt map resolution (pixels per side, about 0.3 m each)
+    const int PatchN = 128; // only the changed part (38 x 38 m) is sent to the graphics chip
 
     Transform rig, head, terrainRoot, decorRoot, hillsRoot;
     StoneCharger stone;
@@ -86,12 +103,18 @@ public class Thaw : MonoBehaviour
     // the melt map
     Vector2 rectMin;
     float rectSize, cell;
-    float[] snowMelt, iceMelt;
-    byte[] pix;
-    int bpp;
+    float[] snowMelt, iceMelt, pushed; // pushed: -1 = pressed flat, 1 = heaped up
+    byte[] pix, patchPix;
+    const int bpp = 4;
+    bool sendPatches;
+    int dirtyX0 = N, dirtyZ0 = N, dirtyX1 = -1, dirtyZ1 = -1;
     bool[] zone;
     int zoneCount, zoneMelted;
-    Texture2D mask, noiseTex, crackTex, dotTex;
+    Texture2D mask, patch, noiseTex, crackTex, dotTex;
+    SnowCover cover;
+    SnowSpray spray;
+    float bow;           // height of the wave of snow in front of you now (m)
+    bool wasFlying;
     bool dirty;
     float nextUpload, nextLog, nextCrack, nextClink, nextFrozenHint;
 
@@ -157,6 +180,8 @@ public class Thaw : MonoBehaviour
         Shader water = LoadShader("ThawWater", "Thaw/Water");
         Shader flower = LoadShader("ThawFlower", "Thaw/Flower");
         Shader ice = LoadShader("ThawIce", "Thaw/Ice");
+        Shader deep = LoadShader("ThawDeepSnow", "Thaw/DeepSnow");
+        Shader lump = LoadShader("ThawClod", "Thaw/Clod");
         if (winter == null)
         {
             Debug.LogError("Thaw: the winter shader is missing from the build, so the world stays as it was.");
@@ -180,11 +205,28 @@ public class Thaw : MonoBehaviour
         dotTex = DotTexture();
         Shader.SetGlobalTexture("_ThawNoise", noiseTex);
         Shader.SetGlobalTexture("_ThawCracks", crackTex);
-        Shader.SetGlobalColor("_ThawSnowColor", new Color(0.86f, 0.9f, 0.96f));
+        Texture2D surface = Resources.Load<Texture2D>("Thaw/SnowSurface");
+        if (surface == null) Debug.LogWarning("Thaw: the snow surface picture is missing");
+        Shader.SetGlobalTexture("_ThawSurface", surface != null ? surface : Texture2D.grayTexture);
+        Shader.SetGlobalTexture("_ThawSparkleTex", SparkleTexture());
+        Shader.SetGlobalColor("_ThawSnowColor", new Color(0.97f, 0.98f, 1f));
+        Shader.SetGlobalColor("_ThawShadeColor", new Color(0.84f, 0.92f, 1f));
+        Shader.SetGlobalVector("_ThawBow", new Vector4(0f, 0f, 0f, 1f));
+        Shader.SetGlobalVector("_ThawBowDir", new Vector4(0f, 1f, 0f, 0f));
         Shader.SetGlobalColor("_ThawFrostTint", new Color(0.82f, 0.88f, 1f));
 
         int converted = ConvertScenery(winter);
         if (water != null) FreezeRivers(water);
+        if (deepSnow && deep != null)
+        {
+            cover = gameObject.AddComponent<SnowCover>();
+            cover.Build(deep, rig, river, KeepClear(), t => IsRoad(t, null));
+        }
+        if (lump != null)
+        {
+            spray = gameObject.AddComponent<SnowSpray>();
+            spray.Init(lump, dotTex, head, decorRoot);
+        }
         if (frozenCoins && ice != null) FreezeCoins(ice);
         int planted = flowers && flower != null ? PlantFlowers(course, flower) : 0;
         if (flower != null) BuildFinishTree(flower);
@@ -201,7 +243,24 @@ public class Thaw : MonoBehaviour
         hud.Log("thaw_gain", meltGain);
         hud.Flash($"WINTER: row faster than {meltSpeed:0} m/s and the valley melts where you go. Slow ground stays frozen.", 6f);
         Debug.Log($"Thaw: winter on, {converted} materials, {coins.Count} frozen coins, {planted} flowers, " +
-                  $"map {rectSize:0} m ({cell:0.00} m per pixel), melt gain {meltGain}");
+                  $"map {rectSize:0} m ({cell:0.00} m per pixel), melt gain {meltGain}, " +
+                  $"{(spray != null ? spray.TreeCount : 0)} snowy trees, map sent in {(sendPatches ? "patches" : "one piece")}");
+    }
+
+    // Places without deep snow: the start (the stone rack), the launch pads and their arrows, the stations.
+    List<Vector4> KeepClear()
+    {
+        var clear = new List<Vector4> { new(rig.position.x, rig.position.y, rig.position.z, 1.9f) };
+        foreach (GameObject pad in FindObjectsByType<GameObject>(FindObjectsSortMode.None))
+        {
+            if (pad.name != "LaunchPad") continue;
+            Vector3 p = pad.transform.position + pad.transform.forward * 0.9f;
+            clear.Add(new Vector4(p.x, p.y, p.z, 2.1f));
+        }
+        if (pc != null)
+            foreach (GameObject g in new[] { pc.objIX1, pc.objIX2, pc.objIX3 })
+                if (g != null) clear.Add(new Vector4(g.transform.position.x, g.transform.position.y, g.transform.position.z, 3.2f));
+        return clear;
     }
 
     static Shader LoadShader(string file, string shaderName)
@@ -247,11 +306,11 @@ public class Thaw : MonoBehaviour
 
         snowMelt = new float[N * N];
         iceMelt = new float[N * N];
+        pushed = new float[N * N];
         zone = new bool[N * N];
-        bool rg = SystemInfo.SupportsTextureFormat(TextureFormat.RG16);
-        bpp = rg ? 2 : 4;
         pix = new byte[N * N * bpp];
-        mask = new Texture2D(N, N, rg ? TextureFormat.RG16 : TextureFormat.RGBA32, false, true)
+        for (int i = 2; i < pix.Length; i += bpp) pix[i] = 128; // blue: untouched
+        mask = new Texture2D(N, N, TextureFormat.RGBA32, false, true)
         {
             name = "ThawMeltMap",
             wrapMode = TextureWrapMode.Clamp,
@@ -259,6 +318,12 @@ public class Thaw : MonoBehaviour
         };
         mask.SetPixelData(pix, 0);
         mask.Apply(false);
+        sendPatches = (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0;
+        if (sendPatches)
+        {
+            patchPix = new byte[PatchN * PatchN * bpp];
+            patch = new Texture2D(PatchN, PatchN, TextureFormat.RGBA32, false, true) { name = "ThawMeltPatch" };
+        }
         Shader.SetGlobalTexture("_ThawMask", mask);
         Shader.SetGlobalVector("_ThawRect", new Vector4(rectMin.x, rectMin.y, 1f / rectSize, 1f / rectSize));
 
@@ -296,7 +361,8 @@ public class Thaw : MonoBehaviour
                     if (!Convertible(m)) continue;
                     if (!cache.TryGetValue((m, road), out Material w))
                     {
-                        w = MakeWinter(winter, m, road ? roadSnow : 1f);
+                        w = MakeWinter(winter, m, road ? farRoadSnow : 1f);
+                        w.SetFloat("_Road", road ? 1f : 0f);
                         cache[(m, road)] = w;
                     }
                     mats[i] = w;
@@ -335,7 +401,7 @@ public class Thaw : MonoBehaviour
         return m;
     }
 
-    static bool IsRoad(Transform t, Transform root)
+    static bool IsRoad(Transform t, Transform root) // root: stop there (null = look all the way up)
     {
         for (; t != null && t != root; t = t.parent)
         {
@@ -437,8 +503,11 @@ public class Thaw : MonoBehaviour
         {
             Vector3 ahead = feet + travel * (3f + 6f * over);
             float before = Sample(iceMelt, ahead);
-            Paint(feet, radius, dt * 1.6f, true, true);
-            Paint(ahead, (2f + 4f * over) * meltGain, dt * 1.6f, true, true);
+            Paint(feet, radius, dt * 1.6f, false, true); // ice, as before
+            Paint(ahead, (2f + 4f * over) * meltGain, dt * 1.6f, false, true);
+            // Snow (29 Dec): it stays in front of you until you plough it, and spring opens behind the bow, wider and wider,
+            // like a ship's wake (before, the snow was gone before you reached it, so there was nothing to row through).
+            Paint(feet + travel * (Reach - 0.5f + 2f * over - radius), radius, dt * 3f, true, false, 0.65f);
             if (before < 0.5f && Sample(iceMelt, ahead) >= 0.5f && river != null && river.InRiver(ahead) && Time.time > nextCrack)
             {
                 sfx.PlayOneShot(crackClip, 0.5f + 0.5f * over);
@@ -446,14 +515,14 @@ public class Thaw : MonoBehaviour
             }
         }
 
+        UpdatePlough(dt, feet, over);
         UpdateCoins(dt);
 
         if (dirty && Time.time >= nextUpload)
         {
-            mask.SetPixelData(pix, 0);
-            mask.Apply(false);
+            SendMap();
             dirty = false;
-            nextUpload = Time.time + 1f / 15f;
+            nextUpload = Time.time + (sendPatches ? 1f / 40f : 1f / 15f);
         }
 
         float progress = zoneCount > 0 ? (float)zoneMelted / zoneCount : 0f;
@@ -526,7 +595,108 @@ public class Thaw : MonoBehaviour
                 }
             }
         }
+        MarkDirty(x0, z0, x1, z1);
+    }
+
+    void MarkDirty(int x0, int z0, int x1, int z1)
+    {
+        dirtyX0 = Mathf.Min(dirtyX0, x0);
+        dirtyZ0 = Mathf.Min(dirtyZ0, z0);
+        dirtyX1 = Mathf.Max(dirtyX1, x1);
+        dirtyZ1 = Mathf.Max(dirtyZ1, z1);
         dirty = true;
+    }
+
+    // Sends the changed part of the map to the graphics chip (all of it if the change is too big for a patch).
+    void SendMap()
+    {
+        if (sendPatches && dirtyX1 - dirtyX0 < PatchN && dirtyZ1 - dirtyZ0 < PatchN)
+        {
+            int ox = Mathf.Clamp(dirtyX0, 0, N - PatchN), oz = Mathf.Clamp(dirtyZ0, 0, N - PatchN);
+            for (int z = 0; z < PatchN; z++)
+                System.Buffer.BlockCopy(pix, ((oz + z) * N + ox) * bpp, patchPix, z * PatchN * bpp, PatchN * bpp);
+            patch.SetPixelData(patchPix, 0);
+            patch.Apply(false);
+            Graphics.CopyTexture(patch, 0, 0, 0, 0, PatchN, PatchN, mask, 0, 0, ox, oz);
+        }
+        else
+        {
+            mask.SetPixelData(pix, 0);
+            mask.Apply(false);
+        }
+        dirtyX0 = dirtyZ0 = N;
+        dirtyX1 = dirtyZ1 = -1;
+    }
+
+    // ------------------------------------------------------------------ your trench in the deep snow
+
+    // Height of the snow above the ground here (m), as it is now (for things that must lie on top of it).
+    public float SnowTop(Vector3 p)
+    {
+        if (!Active || cover == null) return 0f;
+        float push = Sample(pushed, p), d = cover.DepthAt(p);
+        float h = push < 0f ? Mathf.Max(0f, d * (1f + 1.15f * push)) : d + 0.32f * push * Mathf.Clamp01(d * 8f);
+        return h * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.12f, 0.85f, Sample(snowMelt, p))));
+    }
+
+    float Reach => Mathf.Lerp(slowReach, fastReach, Mathf.InverseLerp(0.6f, 6.5f, speed));
+
+    // Every frame on the ground: press the trench, move the wave of snow in front of you, throw snow.
+    void UpdatePlough(float dt, Vector3 feet, float over)
+    {
+        if (cover == null) return;
+        float quick = Mathf.InverseLerp(0.6f, 6.5f, speed);
+        float half = Mathf.Lerp(slowTrench, fastTrench, quick);
+        float reach = Reach;
+        Vector3 front = feet + travel * reach;
+        float left = OverlookActive ? 0f : Mathf.Clamp01(SnowTop(front + travel * (half * 0.7f + 0.4f)) / 0.1f); // snow still ahead of the bow
+        bool ploughing = !flying && !OverlookActive && speed > 0.5f;
+        if (ploughing) Plough(front, half, fast ? 1f : slowPress, Mathf.Lerp(0.55f, 1f, quick), dt * (5f + 3f * speed));
+        float want = ploughing && !inWater ? bowWave * (0.35f + 0.65f * quick) * left : 0f;
+        bow = Mathf.Lerp(bow, want, 1f - Mathf.Exp(-dt / 0.2f));
+        Shader.SetGlobalVector("_ThawBow", new Vector4(front.x - travel.x * 0.35f, front.z - travel.z * 0.35f, bow, half + 0.2f));
+        Shader.SetGlobalVector("_ThawBowDir", new Vector4(travel.x, travel.z, 0f, 0f));
+        if (spray != null)
+        {
+            float top = SnowTop(front + travel * half);
+            float pull = row != null && row.IsPulling && !flying ? row.PullSpeed : 0f;
+            spray.Tick(dt, front, travel, ploughing ? speed : 0f, pull, row != null ? row.PullSide : 0, inWater ? 0f : left, half, top);
+            if (wasFlying && !flying && pc != null && pc.parkourStart) spray.Landing(feet, inWater ? 0f : left, SnowTop(feet));
+            spray.ShedTrees(p => Sample(snowMelt, p), feet);
+        }
+        wasFlying = flying;
+    }
+
+    // Presses the snow down across your path (`press` 0-1) and heaps it up along both sides (`heap` 0-1), in lumps.
+    void Plough(Vector3 c, float half, float press, float heap, float step)
+    {
+        float px = (c.x - rectMin.x) / cell, pz = (c.z - rectMin.y) / cell, rp = half * 2f / cell;
+        int x0 = Mathf.Max(1, Mathf.FloorToInt(px - rp)), x1 = Mathf.Min(N - 2, Mathf.CeilToInt(px + rp));
+        int z0 = Mathf.Max(1, Mathf.FloorToInt(pz - rp)), z1 = Mathf.Min(N - 2, Mathf.CeilToInt(pz + rp));
+        if (x0 > x1 || z0 > z1) return;
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+            {
+                float dx = (x + 0.5f - px) * cell, dz = (z + 0.5f - pz) * cell;
+                float along = dx * travel.x + dz * travel.z, across = Mathf.Abs(dx * travel.z - dz * travel.x);
+                if (along < -half * 1.4f) continue;
+                float forward = along > 0f ? along / (half * 0.9f) : 0f, sideways = across / half;
+                float a = Mathf.Sqrt(forward * forward + sideways * sideways); // 1 = the edge of the trench, with a rounded front
+                int i = z * N + x;
+                if (a < 1f)
+                {
+                    float target = -press * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.5f, 1f, a)));
+                    if (pushed[i] > target) pushed[i] = Mathf.MoveTowards(pushed[i], target, step);
+                }
+                else if (a < 1.9f && pushed[i] > -0.05f)
+                {
+                    float lumps = 0.55f + 0.9f * Mathf.PerlinNoise(x * 0.37f, z * 0.37f);
+                    float target = heap * Mathf.Sin(Mathf.PI * (a - 1f) / 0.9f) * lumps;
+                    if (pushed[i] < target) pushed[i] = Mathf.MoveTowards(pushed[i], Mathf.Min(1f, target), step * 0.6f);
+                }
+                pix[i * bpp + 2] = (byte)Mathf.RoundToInt(128f + 127f * Mathf.Clamp(pushed[i], -1f, 1f));
+            }
+        MarkDirty(x0, z0, x1, z1);
     }
 
     float Sample(float[] a, Vector3 p)
@@ -838,34 +1008,52 @@ public class Thaw : MonoBehaviour
 
     // ------------------------------------------------------------------ flowers
 
-    // Flowers on the open ground within about 24 m of the course (not on roads, water, roofs or rivers). They stay
-    // shrunk to nothing until the snow under them melts, then pop up.
+    // Grass tufts and flowers on the open ground within about 16 m of the course (not on roads, water, roofs or rivers).
+    // They stay shrunk to nothing until the snow under them melts, then pop up. Since 29 Dec they are big enough to see
+    // while rowing (before: 1 cm thin sticks), and built in pieces of 30 x 30 m, so those behind you aren't drawn.
     int PlantFlowers(List<Vector3> pts, Shader shader)
     {
         var rng = new System.Random(7);
-        var mb = new MeshBuild();
+        var pieces = new Dictionary<(int, int), MeshBuild>();
         Color32[] petalColours =
         {
             new(255, 140, 190, 255), new(255, 226, 90, 255), new(250, 250, 255, 255), new(190, 140, 255, 255), new(255, 170, 90, 255)
         };
-        Color32 stem = new(70, 140, 60, 255), heart = new(255, 210, 60, 255);
+        Color32 stem = new(70, 140, 60, 255), heart = new(255, 210, 60, 255), root = new(44, 98, 34, 255), tip = new(142, 196, 70, 255);
         int planted = 0;
         for (int attempt = 0; attempt < flowerCount * 5 && planted < flowerCount; attempt++)
         {
             Vector3 p = pts[rng.Next(pts.Count)];
-            float a = (float)rng.NextDouble() * Mathf.PI * 2f, d = Mathf.Sqrt((float)rng.NextDouble()) * 24f;
+            float a = (float)rng.NextDouble() * Mathf.PI * 2f, d = 1.5f + Mathf.Pow((float)rng.NextDouble(), 1.4f) * 14.5f;
             Vector3 from = new(p.x + Mathf.Cos(a) * d, p.y + 60f, p.z + Mathf.Sin(a) * d);
+            // Every fourth one goes on a hill: you row right over those, and most of the rest of the course is street.
+            if (hillsRoot != null && hillsRoot.childCount > 0 && attempt % 4 == 0)
+            {
+                Bounds hill = hillsRoot.GetChild(rng.Next(hillsRoot.childCount)).GetComponent<Renderer>().bounds;
+                from = new Vector3(Mathf.Lerp(hill.min.x, hill.max.x, (float)rng.NextDouble()), hill.max.y + 30f,
+                                   Mathf.Lerp(hill.min.z, hill.max.z, (float)rng.NextDouble()));
+            }
             if (!GroundAt(from, true, out Vector3 b)) continue;
             if (river != null && river.InRiver(b)) continue;
-            float h = 0.16f + 0.16f * (float)rng.NextDouble();
-            mb.Stem(b, h, stem);
-            mb.Star(b + Vector3.up * h, Vector3.up, 0.06f + 0.05f * (float)rng.NextDouble(), petalColours[rng.Next(petalColours.Length)],
-                    heart, (float)rng.NextDouble() * 6.28f, 0f, b);
+            var key = (Mathf.FloorToInt(b.x / 30f), Mathf.FloorToInt(b.z / 30f));
+            if (!pieces.TryGetValue(key, out MeshBuild mb)) pieces[key] = mb = new MeshBuild();
+            mb.Tuft(b, rng, 7, 0.3f + 0.25f * (float)rng.NextDouble(), root, tip);
+            int heads = rng.Next(4) - 1; // -1 and 0: just grass; up to 2 flowers
+            Color32 petal = petalColours[rng.Next(petalColours.Length)];
+            for (int k = 0; k < heads; k++)
+            {
+                float turn = (float)rng.NextDouble() * 6.28f, h = 0.36f + 0.24f * (float)rng.NextDouble();
+                Vector3 side = new(Mathf.Cos(turn), 0f, Mathf.Sin(turn));
+                Vector3 foot = b + side * (0.05f + 0.1f * (float)rng.NextDouble());
+                mb.Stem(foot, h, stem, b);
+                mb.Star(foot + Vector3.up * h, (Vector3.up + side * 0.7f).normalized, 0.12f + 0.07f * (float)rng.NextDouble(), petal,
+                        heart, turn, 0f, b);
+            }
             planted++;
         }
         var mat = new Material(shader) { name = "Flowers" };
         mat.SetFloat("_BloomMode", 0f);
-        mb.Make("ThawFlowers", mat);
+        foreach (MeshBuild mb in pieces.Values) mb.Make("ThawFlowers", mat);
         return planted;
     }
 
@@ -911,21 +1099,39 @@ public class Thaw : MonoBehaviour
         {
             v.Add(p);
             n.Add(normal);
-            col.Add(c);
+            col.Add(((Color)c).linear); // mesh colours aren't converted by Unity; without this they look washed out
             uv1.Add(new Vector2(basePoint.x, basePoint.z));
             uv2.Add(new Vector2(basePoint.y, turn));
         }
 
-        public void Stem(Vector3 b, float h, Color32 c)
+        // A few pointed blades leaning outwards, dark at the root and light at the tip.
+        public void Tuft(Vector3 b, System.Random rng, int blades, float h, Color32 root, Color32 tip)
         {
+            for (int k = 0; k < blades; k++)
+            {
+                float a = (k + (float)rng.NextDouble()) / blades * 6.28f, tall = h * (0.65f + 0.35f * (float)rng.NextDouble());
+                Vector3 outward = new(Mathf.Cos(a), 0f, Mathf.Sin(a)), across = new(-outward.z, 0f, outward.x);
+                Vector3 foot = b + outward * 0.04f;
+                float w = 0.03f + 0.02f * (float)rng.NextDouble();
+                int s = v.Count;
+                Add(foot - across * w, Vector3.up, root, b, 0f);
+                Add(foot + across * w, Vector3.up, root, b, 0f);
+                Add(foot + Vector3.up * tall + outward * tall * (0.25f + 0.45f * (float)rng.NextDouble()), Vector3.up, tip, b, 0f);
+                tri.AddRange(new[] { s, s + 2, s + 1 });
+            }
+        }
+
+        public void Stem(Vector3 b, float h, Color32 c, Vector3? basePoint = null)
+        {
+            Vector3 bp = basePoint ?? b;
             const float w = 0.012f;
             foreach (Vector3 side in new[] { new Vector3(w, 0f, 0f), new Vector3(0f, 0f, w) })
             {
                 int s = v.Count;
-                Add(b - side, Vector3.up, c, b, 0f);
-                Add(b + side, Vector3.up, c, b, 0f);
-                Add(b + side + Vector3.up * h, Vector3.up, c, b, 0f);
-                Add(b - side + Vector3.up * h, Vector3.up, c, b, 0f);
+                Add(b - side, Vector3.up, c, bp, 0f);
+                Add(b + side, Vector3.up, c, bp, 0f);
+                Add(b + side + Vector3.up * h, Vector3.up, c, bp, 0f);
+                Add(b - side + Vector3.up * h, Vector3.up, c, bp, 0f);
                 tri.AddRange(new[] { s, s + 2, s + 1, s, s + 3, s + 2 });
             }
         }
@@ -1006,17 +1212,18 @@ public class Thaw : MonoBehaviour
     {
         if (sun != null)
         {
-            sun.color = Color.Lerp(new Color(0.78f, 0.84f, 1f), sunColor0, s);
+            sun.color = Color.Lerp(new Color(0.92f, 0.94f, 1f), sunColor0, s);
             sun.intensity = Mathf.Lerp(0.75f * sunIntensity0, sunIntensity0, s);
         }
         RenderSettings.ambientIntensity = Mathf.Lerp(0.85f * ambient0, ambient0, s);
         RenderSettings.fogColor = Color.Lerp(new Color(0.74f, 0.79f, 0.86f), new Color(0.72f, 0.84f, 0.95f), s);
+        Shader.SetGlobalColor("_ThawSkyColor", Color.Lerp(new Color(0.66f, 0.76f, 0.88f), new Color(0.55f, 0.76f, 0.97f), s));
         RenderSettings.fogStartDistance = Mathf.Lerp(25f, 150f, s);
         RenderSettings.fogEndDistance = Mathf.Lerp(190f, 900f, s);
         if (sky != null)
         {
             sky.SetColor("_SkyTint", Color.Lerp(new Color(0.62f, 0.65f, 0.7f), skyTint0, s));
-            if (sky.HasProperty("_AtmosphereThickness")) sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.4f, skyThick0, s));
+            if (sky.HasProperty("_AtmosphereThickness")) sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(0.7f, skyThick0, s)); // 0.7: a pale winter sky (1.4 gave a yellow horizon)
             if (sky.HasProperty("_Exposure")) sky.SetFloat("_Exposure", Mathf.Lerp(0.95f * skyExp0, skyExp0, s));
         }
     }
@@ -1109,6 +1316,23 @@ public class Thaw : MonoBehaviour
         x0 %= s;
         y0 %= s;
         return Mathf.Lerp(Mathf.Lerp(g[x0, y0], g[x1, y0], tx), Mathf.Lerp(g[x0, y1], g[x1, y1], tx), ty);
+    }
+
+    // One random direction per pixel, for the glints on the snow.
+    static Texture2D SparkleTexture()
+    {
+        const int n = 128;
+        var rng = new System.Random(3);
+        var px = new Color32[n * n];
+        for (int i = 0; i < px.Length; i++)
+        {
+            Vector3 v = RandomOnSphere(rng) * 127f;
+            px[i] = new Color32((byte)(128f + v.x), (byte)(128f + v.y), (byte)(128f + v.z), 255);
+        }
+        var tex = new Texture2D(n, n, TextureFormat.RGBA32, true, true) { name = "ThawSparkle", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+        tex.SetPixels32(px);
+        tex.Apply(true);
+        return tex;
     }
 
     // Crack lines: the borders between random cells (a repeating pattern).

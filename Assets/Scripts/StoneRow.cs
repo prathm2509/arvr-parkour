@@ -77,6 +77,8 @@ public class StoneRow : MonoBehaviour
     public float StrokesPerMinute => strokesPerMinute;
     public float MetresRowed => metresRowed;
     public float Speed => glideLocal.magnitude;
+    public float PullSpeed { get; private set; }     // how fast your hands pull right now (m/s), 0 between pulls
+    public int PullSide { get; private set; }        // -1 only the left hand pulls, 1 only the right, 0 both (or none)
     public bool AnyGrip => hands[0].grip || hands[1].grip;
     public event Action<float, bool> StrokeFinished; // hand travel (m), started on the beat
     public event Action StrokeStartedOnBeat;
@@ -168,6 +170,8 @@ public class StoneRow : MonoBehaviour
         }
 
         pulling = n > 0;
+        PullSpeed = pulling ? (sum / n).magnitude : 0f;
+        PullSide = n == 1 ? (hands[1].pulling ? 1 : -1) : 0;
         if (pulling) lastPullTime = Time.time;
         // Firm brake: A/X held (always wins), a curl being lifted, or (if switched on) the old grip-still brake.
         // Gentle brake: no pull for a while (stop when you stop rowing), except while rolling downhill.
