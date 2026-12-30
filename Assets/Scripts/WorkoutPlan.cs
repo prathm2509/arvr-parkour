@@ -17,7 +17,9 @@ public static class WorkoutPlan
         public int wallsPerPad;     // high walls behind each jump pad (1-3)
         public int squatsPerWall;   // squats needed to jump the first wall
         public bool oneByOne;       // every wall needs its own squats and its own jump (12 jumps a round instead of 4)
-        public float beam;          // your eyes must come down to this share of standing height
+        public float beam;          // your eyes must come down to this share of standing height (beams and tunnels)
+        public int tunnels = 3;     // how many ice tunnels: one per part, or 6
+        public float tunnelLength;  // metres you have to stay down (where the course has room for it)
         public float pull;          // how far one rowing pull carries you (1 = as usual; less = more pulls)
         public int rest;            // seconds of rest after this round
     }
@@ -44,28 +46,29 @@ public static class WorkoutPlan
     {
         int r = Math.Clamp(round, 1, 3) - 1;
         T Pick<T>(params T[] perRound) => perRound[r];
+        float longer = Pick(12f, 13.5f, 15f); // about 2 s in the squat at top speed, more when you row slower
         return routine switch
         {
             Routine.Endurance => new Level
             {
                 order = new[] { L, B, R, P, L, R, B }, spacing = Pick(10.5f, 9.5f, 8.7f), wallsPerPad = 1, oneByOne = true,
-                squatsPerWall = Pick(2, 2, 3), beam = 0.78f, pull = Pick(0.85f, 0.8f, 0.75f), rest = 20
+                squatsPerWall = Pick(2, 2, 3), beam = 0.78f, tunnelLength = longer, pull = Pick(0.85f, 0.8f, 0.75f), rest = 20
             },
             Routine.Strength => new Level
             {
                 order = new[] { B, B, L, B, P, B, R }, spacing = Pick(10f, 9.2f, 8.7f), wallsPerPad = 3,
-                squatsPerWall = Pick(3, 4, 5), beam = Pick(0.74f, 0.72f, 0.70f), pull = 1f, rest = 45
+                squatsPerWall = Pick(3, 4, 5), beam = Pick(0.74f, 0.72f, 0.70f), tunnels = 6, tunnelLength = longer, pull = 1f, rest = 45
             },
             Routine.Power => new Level
             {
                 order = new[] { P, B, P, L, P, B, P, R }, oneByOne = true, spacing = Pick(10.5f, 9.8f, 9.2f), wallsPerPad = 3,
-                squatsPerWall = Pick(2, 3, 3), beam = 0.78f, pull = 1f, rest = 40
+                squatsPerWall = Pick(2, 3, 3), beam = 0.78f, tunnelLength = longer, pull = 1f, rest = 40
             },
             _ => new Level
             {
-                // Round 1 is the course of version 26, the one that worked (test 20). Don't change it.
+                // Round 1 is the course of version 26, the one that worked (test 20), plus three tunnels. Don't change it.
                 order = r == 0 ? null : new[] { P, B, L, B, P, R, B, L }, spacing = Pick(9.5f, 9f, 8.7f), wallsPerPad = 3,
-                squatsPerWall = Pick(2, 2, 3), beam = 0.78f, pull = 1f, rest = 30
+                squatsPerWall = Pick(2, 2, 3), beam = 0.78f, tunnelLength = longer, pull = 1f, rest = 30
             },
         };
     }
@@ -82,6 +85,7 @@ public static class WorkoutPlan
         string s = "obstacles closer together";
         if (b.squatsPerWall > a.squatsPerWall) s += $", {b.squatsPerWall} squats for a wall";
         if (b.beam < a.beam - 0.001f) s += ", lower beams";
+        if (b.tunnelLength > a.tunnelLength) s += ", longer tunnels";
         if (b.pull < a.pull - 0.001f) s += ", more pulls needed";
         return s;
     }

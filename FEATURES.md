@@ -1,6 +1,6 @@
 # What this game has
 
-One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 30 December 2026, version 30.)
+One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 30 December 2026, version 31.)
 
 ## The idea in one sentence
 
@@ -20,10 +20,10 @@ You pick a workout, and getting through a snowy obstacle course *is* the exercis
 |---|---|
 | **All-round** | A bit of everything |
 | **Endurance** | Each pull carries you less far; mostly gaps to lean through; one high wall per jump pad |
-| **Strength** | More beams, and lower ones; more squats needed for each wall |
+| **Strength** | More beams, and lower ones; six ice tunnels instead of three; more squats needed for each wall |
 | **Power** | More blocks to punch; every high wall needs its own jump |
 
-Every round puts the obstacles closer together. Depending on the routine, it also asks for more squats, lower beams or more pulls.
+Every round puts the obstacles closer together. Depending on the routine, it also asks for more squats, longer tunnels, lower beams or more pulls.
 
 ## What you do with your body
 
@@ -31,6 +31,7 @@ Every round puts the obstacles closer together. Depending on the routine, it als
 |---|---|---|
 | **Row:** hold the grip, pull to your chest | You glide forward like a boat | A controller moves backwards while you hold its grip |
 | **Squat** | You pass under a beam, and charge your next jump | Your head goes down and comes back up |
+| **Stay down in a squat** | You get through an ice tunnel. The faster you row, the sooner you're out | Your head stays low until the end |
 | **Really jump** | You fly over a high wall. More squats before it = more walls | Your head goes above standing height, quickly |
 | **Lean** | You pass through the gap in a wall | Where your head is |
 | **Punch** | A block breaks, if your hand is faster than 4 m/s | Speed of the stone hand |
@@ -40,11 +41,12 @@ Every round puts the obstacles closer together. Depending on the routine, it als
 ## The obstacles
 
 - **Beam:** squat under it.
+- **Ice tunnel:** squat and stay down until you're out (10 to 15 m). Where you stand up, that piece of the roof breaks. One broken piece is forgiven.
 - **Wall with a gap:** lean into the gap.
 - **Orange block:** punch it.
 - **High wall:** solid and as wide as the street. You can only get past by jumping, from a jump pad or right in front of it.
 
-Hitting the first three doesn't stop you: the ice shatters and you lose your streak. Coins stand in the gaps, so you collect them by dodging well.
+Hitting anything but a high wall doesn't stop you: the ice shatters and you lose your streak. Coins stand in the gaps, so you collect them by dodging well.
 
 ## The world
 
@@ -86,6 +88,7 @@ At each of the three stations you lock a T-shaped object into place, corner by c
 | To change | Open | Setting |
 |---|---|---|
 | The routines and rounds | `WorkoutPlan.cs` | `For(...)` |
+| How long the tunnels are, and how many | `WorkoutPlan.cs` | `longer`, `tunnels` |
 | How hard a punch must be | `ObstacleCourse.cs` | `punchSpeed` |
 | How far squats carry you | `ObstacleRules.cs` | `SquatReach` |
 | How many Ts per station | `WorkoutPlan.cs` | `StationTries` |

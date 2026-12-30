@@ -8,6 +8,8 @@ using Verdict = ObstacleRules.Verdict;
 // pace: row harder and they come faster. All three parts since the evening of 29 Dec (the first version had 11 in part 1,
 // of which the player met 5: too few to matter).
 //   beam       squat under it (its height follows how tall you are)
+//   tunnel     squat and stay down until you're out; row harder and you're out sooner. Where you stand up, that piece of the
+//              roof breaks. One broken piece is forgiven
 //   side wall  lean or step through the gap on the other side
 //   block      smash it with a punch of your stone hand, at 4 m/s or more; a slower one is shown but doesn't count
 //   high wall  three behind every jump pad, solid and as wide as the road and its pavements: you can only get past by
@@ -58,6 +60,9 @@ public class ObstacleCourse : MonoBehaviour
         public float left, right_;           // high walls: how far they reach to each side (m)
         public float before = -1f;           // the side of it you were on last (- before it, + behind it)
         public float weak;                   // the fastest punch at it that was too slow
+        public float length, along, held;    // tunnels: how long; all: metres past it; tunnels: seconds you stayed down
+        public int broken;                   // tunnels: the roof panels you broke, one bit each
+        public readonly List<Renderer> panels = new();
         public readonly List<Renderer> ice = new(), cues = new();
     }
 
@@ -77,7 +82,7 @@ public class ObstacleCourse : MonoBehaviour
     StoneCharger stone;
     WorkoutHud hud;
     Func<Vector3, float> groundAt;
-    Material iceMat, blockMat, cueOff, cueOn;
+    Material iceMat, tunnelMat, blockMat, cueOff, cueOn;
     AudioSource audioSource;
     Font font;
     AudioClip crunch, chime;
@@ -195,6 +200,7 @@ public class ObstacleCourse : MonoBehaviour
         Shader ice = Resources.Load<Shader>("Thaw/ThawIce");
         if (ice == null) ice = Shader.Find("Sprites/Default");
         iceMat = new Material(ice) { color = new Color(0.08f, 0.32f, 0.72f, 0.8f) };   // deep blue: pale ice vanished against the white snow
+        tunnelMat = new Material(ice) { color = new Color(0.25f, 0.55f, 0.85f, 0.45f) }; // lighter: you're inside it, so you must see out
         blockMat = new Material(ice) { color = new Color(0.9f, 0.25f, 0.03f, 0.9f) };  // deep orange = hit this one
         cueOff = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.3f, 0.08f, 0.25f, 0.9f) };
         cueOn = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.05f, 0.6f, 1f) };        // lit: magenta, on nothing else in the course
@@ -220,10 +226,10 @@ public class ObstacleCourse : MonoBehaviour
         level = round;
         beamEyeShare = level.beam;
         bodyRules.most = ObstacleRules.MostSquats(level.squatsPerWall);
-        foreach (var (part, kind, at) in ObstacleRules.Lay(level))
+        foreach (var (part, kind, at, length) in ObstacleRules.Lay(level))
         {
             float s = ObstacleRules.Project(part, at, out Vector2 dir, out Vector2 on, out _);
-            Add(part, kind, s, on, dir);
+            Add(part, kind, s, on, dir, length);
         }
         foreach (var (part, pad, towards) in ObstacleRules.Pads)
             for (int k = 0; k < level.wallsPerPad; k++)
@@ -236,10 +242,10 @@ public class ObstacleCourse : MonoBehaviour
         Debug.Log($"ObstacleCourse: {obstacles.Count} ice obstacles, {placedCoins} coins in the gaps");
     }
 
-    void Add(int part, Kind kind, float s, Vector2 on, Vector2 dir)
+    void Add(int part, Kind kind, float s, Vector2 on, Vector2 dir, float length = 0f)
     {
         var fwd = new Vector3(dir.x, 0f, dir.y);
-        var o = new Obstacle { part = part, kind = kind, s = s, fwd = fwd, right = Vector3.Cross(Vector3.up, fwd) };
+        var o = new Obstacle { part = part, kind = kind, s = s, length = length, fwd = fwd, right = Vector3.Cross(Vector3.up, fwd) };
         o.centre = new Vector3(on.x, SnowCover.PathHeight(on.x, on.y), on.y);
         o.centre.y = groundAt(o.centre);
         if (kind == Kind.High) { o.left = Reach(o.centre, -o.right); o.right_ = Reach(o.centre, o.right); }
@@ -282,7 +288,8 @@ public class ObstacleCourse : MonoBehaviour
             {
                 if (!t.CompareTag("coin")) continue;
                 Obstacle o = through[n % through.Count];
-                o.coins.Add((t, n / through.Count * 1.2f + (o.kind == Kind.Block ? 1f : 0f))); // a block's coins are behind it
+                int k = n / through.Count; // its first, second ... coin
+                o.coins.Add((t, o.kind == Kind.Tunnel ? 3f + 3f * k : k * 1.2f + (o.kind == Kind.Block ? 1f : 0f))); // a block's coins are behind it
                 if (!coinsShrunk) t.localScale *= 0.55f;
                 if (t.GetComponent("Halo") is Behaviour glow) glow.enabled = false;
                 n++;
@@ -296,9 +303,18 @@ public class ObstacleCourse : MonoBehaviour
     void MoveCoins(Obstacle o)
     {
         float across = o.kind == Kind.WallLeft ? ObstacleRules.GapCentre : o.kind == Kind.WallRight ? -ObstacleRules.GapCentre : 0f;
-        float high = o.kind == Kind.Beam ? 0.9f : 1.15f; // under a beam you squat
+        float high = o.kind == Kind.Beam || o.kind == Kind.Tunnel ? 0.9f : 1.15f; // there you squat
         foreach (var (t, along) in o.coins)
-            if (t != null) t.position = Middle(o) + o.right * across + o.fwd * along + Vector3.up * high;
+            if (t != null) t.position = (o.kind == Kind.Tunnel ? Inside(o, along) + o.right * o.slide : Middle(o) + o.right * across + o.fwd * along) + Vector3.up * high;
+    }
+
+    // The ground on the usual line, `along` metres into a tunnel (it follows the road).
+    Vector3 Inside(Obstacle o, float along)
+    {
+        Vector2 p = ObstacleRules.At(o.part, o.s + along, out _);
+        var at = new Vector3(p.x, SnowCover.PathHeight(p.x, p.y), p.y);
+        at.y = groundAt(at);
+        return at;
     }
 
     // Call once per frame, after the movement.
@@ -351,9 +367,15 @@ public class ObstacleCourse : MonoBehaviour
             Vector3 fromCentre = head.position - Middle(o); fromCentre.y = 0f;
             float along = Vector3.Dot(fromCentre, o.fwd);
             float lateral = Vector3.Dot(fromCentre, o.right);
+            if (o.kind == Kind.Tunnel) // follows the road, so measure along the road
+            {
+                along = ObstacleRules.Project(section, new Vector2(head.position.x, head.position.z), out _, out _, out float headSide) - o.s;
+                lateral = headSide - o.slide;
+            }
+            o.along = along;
             if (o.done)
             {
-                if (along > 8f || distance < -20f) Remove(o); else Place(o);
+                if (along > o.length + 8f || distance < -20f - o.length) Remove(o); else Place(o);
                 continue;
             }
 
@@ -368,18 +390,35 @@ public class ObstacleCourse : MonoBehaviour
             if (o.kind == Kind.Block && (nearest == null || o.s < nearest.s)) nearest = o;
 
             float eyes = head.position.y - feet.y;
-            Verdict v = ObstacleRules.Judge(o.kind, along, lateral, eyes, EyeLimit, false);
+            Verdict v = o.kind == Kind.Tunnel ? StayDown(o, lateral, eyes, dt, speed) : ObstacleRules.Judge(o.kind, along, lateral, eyes, EyeLimit, false);
             if (high && v == Verdict.Cleared && !Beside(o, lateral)) v = Verdict.Missed; // around the far end
-            if (v != Verdict.Pending) Finish(o, v, o.kind == Kind.Beam ? EyeLimit - eyes : high ? feet.y - o.centre.y - ObstacleRules.HighTop : lateral, speed);
+            if (v != Verdict.Pending) Finish(o, v, o.kind == Kind.Beam ? EyeLimit - eyes : o.kind == Kind.Tunnel ? o.held : high ? feet.y - o.centre.y - ObstacleRules.HighTop : lateral, speed);
         }
         // Standing up again after a beam: keep curls off for a moment.
         foreach (Obstacle o in obstacles)
-            if (o.done && o.up && o.kind != Kind.High && speed > 0.8f && Vector3.Dot(head.position - Middle(o), o.fwd) < 4f) HandsBusy = true;
+            if (o.done && o.up && o.kind != Kind.High && speed > 0.8f && o.along < o.length + 4f) HandsBusy = true;
 
         TickPunch(dt, hand, rel, nearest, speed);
         Status = $"<color=#8FD3FF>ICE</color> {cleared} of {cleared + hit + missed}   streak <color=#FFD54A>{streak.Now}</color>  best {streak.Best}";
         if (Squats > 0 || OnPad)
             Status += $"\nSQUATS <color=#FF8C1A>{new string('|', Squats)}{new string('.', Mathf.Max(0, bodyRules.most - Squats))}</color>  " + JumpText();
+    }
+
+    // In a tunnel: where you're too high, that piece of the roof breaks.
+    Verdict StayDown(Obstacle o, float lateral, float eyes, float dt, float speed)
+    {
+        int had = o.broken;
+        Verdict v = ObstacleRules.JudgeTunnel(o.along, lateral, eyes, EyeLimit, o.length, ref o.broken);
+        if (o.along > 0f && o.along < o.length && eyes <= EyeLimit + 0.03f) o.held += dt;
+        for (int i = 0; i < o.panels.Count; i++)
+        {
+            if (((o.broken & ~had) >> i & 1) == 0) continue;
+            Burst(o, o.panels[i].bounds.center + Vector3.up * 0.6f, 5, speed);
+            o.panels[i].enabled = false;
+            hud.Flash("STAY DOWN", 1f);
+            stone.Buzz(0.5f, 0.1f);
+        }
+        return v;
     }
 
     float EyeLimit => ObstacleRules.BeamEyeLimit(bodyRules.Standing > 0f ? bodyRules.Standing : 1.55f, beamEyeShare);
@@ -444,6 +483,7 @@ public class ObstacleCourse : MonoBehaviour
             hud.Flash(o.kind switch
             {
                 Kind.Beam => "SQUAT under the ice!",
+                Kind.Tunnel => "SQUAT and STAY DOWN to the end!",
                 Kind.Block => "PUNCH the block!",
                 _ => "LEAN into the gap!",
             }, 2.5f);
@@ -486,7 +526,7 @@ public class ObstacleCourse : MonoBehaviour
         }
     }
 
-    // margin: beam = how far under the limit your eyes were (m); wall = your sideways position (m).
+    // margin: beam = how far under the limit your eyes were (m); wall = your sideways position (m); tunnel = seconds you stayed down.
     void Finish(Obstacle o, Verdict v, float margin, float speed)
     {
         o.done = true;
@@ -506,10 +546,10 @@ public class ObstacleCourse : MonoBehaviour
         {
             if (v == Verdict.Hit) hit++; else missed++;
             bool lost = streak.Break();
-            hud.Flash((v != Verdict.Hit ? "went around it" : o.kind == Kind.Block ? (o.weak > 0f ? $"punch too slow: {o.weak:0.0} of {punchSpeed:0} m/s" : "PUNCH the block") : "hit the ice") + (lost ? ": streak lost" : ""), 1.5f);
+            hud.Flash((v != Verdict.Hit ? "went around it" : o.kind == Kind.Tunnel ? "you stood up in the tunnel" : o.kind == Kind.Block ? (o.weak > 0f ? $"punch too slow: {o.weak:0.0} of {punchSpeed:0} m/s" : "PUNCH the block") : "hit the ice") + (lost ? ": streak lost" : ""), 1.5f);
         }
 
-        bool shatter = v == Verdict.Hit || (o.kind == Kind.Block && v == Verdict.Cleared);
+        bool shatter = (v == Verdict.Hit && o.kind != Kind.Tunnel) || (o.kind == Kind.Block && v == Verdict.Cleared);
         if (shatter)
         {
             Shatter(o, speed, v == Verdict.Cleared);
@@ -530,6 +570,8 @@ public class ObstacleCourse : MonoBehaviour
     {
         o.up = false;
         o.done = true;
+        foreach (Renderer r in o.panels) if (r != null) Destroy(r.GetComponent<MeshFilter>().sharedMesh);
+        o.panels.Clear();
         if (o.root != null) Destroy(o.root.gameObject);
     }
 
@@ -566,6 +608,9 @@ public class ObstacleCourse : MonoBehaviour
                 Cue(o, new Vector3(0f, under - 0.01f, -0.2f), new Vector3(2f * W - 0.4f, 0.05f, 0.05f)); // the edge to stay under
                 Say(o, "SQUAT", new Vector3(0f, under + 0.75f, 0f));
                 break;
+            case Kind.Tunnel:
+                BuildTunnel(o);
+                break;
             case Kind.Block:
                 Ice(o, new Vector3(0f, 1.15f, 0f), new Vector3(2f * ObstacleRules.BlockHalf - 0.1f, 0.9f, 0.35f), blockMat);
                 Ice(o, new Vector3(0f, 0.35f, 0f), new Vector3(0.5f, 0.7f, 0.3f));
@@ -584,6 +629,69 @@ public class ObstacleCourse : MonoBehaviour
                 Say(o, "LEAN", new Vector3(sign * ObstacleRules.GapCentre, tall + 0.3f, 0f));
                 break;
         }
+    }
+
+    // A long, low hall of ice that follows the road, in panels (roof and both walls in one piece). Deep blue from outside, so
+    // you see from far away how long it is; light from inside, so you can see out. The surfaces are plain on purpose: a
+    // pattern rushing past close to your eyes would make you sick.
+    void BuildTunnel(Obstacle o)
+    {
+        const float W = ObstacleRules.HalfWidth, thick = 0.15f, foot = -0.4f;
+        float under = EyeLimit + ObstacleRules.HeadAboveEyes, top = under + thick;
+        Quaternion local = Quaternion.Inverse(o.root.rotation);
+        int n = ObstacleRules.Panels(o.length);
+        var at = new Vector3[n + 1];
+        var right = new Vector3[n + 1];
+        for (int i = 0; i <= n; i++)
+        {
+            float s = o.s + i * ObstacleRules.Panel;
+            Vector2 way = ObstacleRules.At(o.part, s + 1.5f, out _) - ObstacleRules.At(o.part, s - 1.5f, out _);
+            right[i] = local * new Vector3(way.y, 0f, -way.x).normalized;
+            at[i] = local * (Inside(o, i * ObstacleRules.Panel) - o.centre);
+        }
+        Vector3 P(int i, float x, float y) => at[i] + right[i] * x + Vector3.up * y;
+
+        for (int i = 0; i < n; i++)
+        {
+            var v = new List<Vector3>(); var normals = new List<Vector3>(); var tangents = new List<Vector4>();
+            List<int> inside = new(), outside = new();
+            void Quad(List<int> tris, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 facing)
+            {
+                Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
+                if (Vector3.Dot(normal, facing) < 0f) { (b, d) = (d, b); normal = -normal; }
+                int k = v.Count;
+                Vector3 t = (b - a).normalized;
+                foreach (Vector3 p in new[] { a, b, c, d }) { v.Add(p); normals.Add(normal); tangents.Add(new Vector4(t.x, t.y, t.z, -1f)); }
+                tris.AddRange(new[] { k, k + 1, k + 2, k, k + 2, k + 3 });
+            }
+            void Side(List<int> tris, float x, float y0, float x1, float y1, Vector3 facing) => Quad(tris, P(i, x, y0), P(i, x1, y1), P(i + 1, x1, y1), P(i + 1, x, y0), facing);
+            Side(inside, -W, under, W, under, Vector3.down);
+            Side(outside, -W - thick, top, W + thick, top, Vector3.up);
+            foreach (float e in new[] { -1f, 1f })
+            {
+                Side(inside, e * W, foot, e * W, under, right[i] * -e);
+                Side(outside, e * (W + thick), foot, e * (W + thick), top, right[i] * e);
+            }
+            var mesh = new Mesh { name = "TunnelPanel" };
+            mesh.SetVertices(v); mesh.SetNormals(normals); mesh.SetTangents(tangents);
+            mesh.subMeshCount = 2;
+            mesh.SetTriangles(inside, 0);
+            mesh.SetTriangles(outside, 1);
+            var go = new GameObject("Panel");
+            go.transform.SetParent(o.root, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterials = new[] { tunnelMat, iceMat };
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            o.panels.Add(r);
+        }
+        // The entrance: a solid edge you can see from far away, lit when it's time to squat. The end has the same edge.
+        Ice(o, new Vector3(0f, top + 0.1f, 0f), new Vector3(2f * W + 2f * thick, 0.35f, 0.25f));
+        foreach (float x in new[] { -W, W }) Ice(o, new Vector3(x, top * 0.5f, 0f), new Vector3(0.35f, top, 0.35f));
+        Cue(o, new Vector3(0f, under - 0.01f, -0.13f), new Vector3(2f * W - 0.4f, 0.05f, 0.05f));
+        Cue(o, P(n, 0f, under), new Vector3(2f * W, 0.05f, 0.05f));
+        o.cues[^1].transform.localRotation = Quaternion.LookRotation(Vector3.Cross(right[n], Vector3.up), Vector3.up);
+        Say(o, "STAY LOW", new Vector3(0f, top + 0.75f, 0f));
     }
 
     // One word on the obstacle itself: the label above your hand can't be read while you row (test 18: no block was punched).
@@ -640,8 +748,12 @@ public class ObstacleCourse : MonoBehaviour
         // A smashed block opens the way; anything you run into breaks as a whole, so nothing passes through your face.
         for (int i = 0; i < o.ice.Count; i++) if (!smashed || i < 2) o.ice[i].enabled = false;
 
-        Vector3 middle = Middle(o) + Vector3.up * 1.2f;
-        for (int i = 0; i < 14; i++)
+        Burst(o, Middle(o) + Vector3.up * 1.2f, 14, speed);
+    }
+
+    void Burst(Obstacle o, Vector3 middle, int pieces, float speed)
+    {
+        for (int i = 0; i < pieces; i++)
         {
             ref Shard s = ref shards[nextShard];
             nextShard = (nextShard + 1) % shards.Length;

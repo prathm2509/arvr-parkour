@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 //   MENU     pick a routine and 1 to 3 rounds (WorkoutMenu, WorkoutPlan), then a stone (StoneStand)
 //   ROW      hold GRIP and pull your hands to your chest: every pull adds speed and you glide like a boat (StoneRow)
 //   BRAKE    hold either index TRIGGER, or A / X
-//   DODGE    squat under beams, lean through gaps, punch blocks (ObstacleCourse, ObstacleRules)
+//   DODGE    squat under beams and through tunnels, lean through gaps, punch blocks (ObstacleCourse, ObstacleRules)
 //   JUMP     high ice walls are solid. Two ways over them, on a jump pad or right in front of a wall:
 //            squat to charge, then really jump; or curl the stone to charge, then use the slingshot
 //            (stone hand's TRIGGER, pull back, let go)
@@ -157,12 +157,12 @@ public partial class LocomotionTechnique : MonoBehaviour
     // ------------------------------------------------------------------ the workout: menu, rounds, rest
 
     // What this round of the chosen routine changes: the pull, the signs at the pads, and which best run you race.
-    // Runs are only compared on the same course version: r(ivers) h(ills) p(ads), t1 = melting, o4 = solid walls and
-    // short stations (o1 to o3 were earlier versions), then the routine's letter and the round.
+    // Runs are only compared on the same course version: r(ivers) h(ills) p(ads), t1 = melting, o5 = with ice
+    // tunnels (o1 to o4 were earlier versions), then the routine's letter and the round.
     void ApplyWorkout()
     {
         WorkoutPlan.Level level = WorkoutPlan.Now;
-        ghost.course = $"r{river.Count}h{hills.Count}p{pads.Count}t1o4{WorkoutPlan.Suffix}";
+        ghost.course = $"r{river.Count}h{hills.Count}p{pads.Count}t1o5{WorkoutPlan.Suffix}";
         hud.Log("course:" + ghost.course, WorkoutPlan.Round, WorkoutPlan.Rounds);
         row.kick = usualKick * level.pull;
         pads.SetText($"JUMP PAD\nsquat {level.squatsPerWall}{(level.oneByOne ? "" : " or more")} times, then JUMP\n(or curl, then sling)");

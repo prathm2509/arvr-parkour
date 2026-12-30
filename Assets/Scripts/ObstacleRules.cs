@@ -5,7 +5,7 @@ using UnityEngine;
 // (Tools/obstacle_tests). ObstacleCourse draws the obstacles and applies these rules.
 public static class ObstacleRules
 {
-    public enum Kind { Beam, WallLeft, WallRight, Block, High }   // WallLeft = ice on your left, so lean right
+    public enum Kind { Beam, WallLeft, WallRight, Block, High, Tunnel }   // WallLeft = ice on your left, so lean right
     public enum Verdict { Pending, Cleared, Hit, Missed }
 
     // The line players really ride through each of the three parts (x, z): the middle of the recorded runs of 11, 13 and
@@ -58,15 +58,14 @@ public static class ObstacleRules
         },
     };
 
-    // The fixed course of version 26 (the All-round routine, round 1): where the obstacles you ride through stand, about one every 10 m (12 m on the long downhill). None on the hills, near
-    // the stations and banners, or where a jump from a pad would carry you over them: in the first version (29 Dec) six of
-    // eleven were flown over.
+    // The fixed course of the All-round routine, round 1: where the obstacles you ride through stand, about one every 10 m
+    // (12 m on the long downhill). None on the hills, near the stations and banners, or where a jump from a pad would carry
+    // you over them: in the first version (29 Dec) six of eleven were flown over. It is the course of version 26, the one the
+    // developer loved, except that three tunnels (TunnelPlaces, 30 Dec) took the place of three beams and three walls.
     public static readonly (int part, Kind kind, Vector2 at)[] Spots =
     {
         (1, Kind.Block,     new Vector2(4.8f, 52.1f)),
         (1, Kind.Beam,      new Vector2(13.6f, 55.6f)),
-        (1, Kind.WallLeft,  new Vector2(-0.4f, 100.2f)),
-        (1, Kind.Beam,      new Vector2(2.7f, 109.3f)),
         (1, Kind.Block,     new Vector2(28.7f, 131.0f)),
         (1, Kind.WallRight, new Vector2(26.3f, 140.3f)),
         (1, Kind.Beam,      new Vector2(9.4f, 151.9f)),
@@ -74,8 +73,6 @@ public static class ObstacleRules
         (2, Kind.Beam,      new Vector2(14.6f, 175.8f)),
         (2, Kind.WallRight, new Vector2(34.3f, 173.1f)),
         (2, Kind.Block,     new Vector2(79.6f, 175.7f)),
-        (2, Kind.Beam,      new Vector2(87.3f, 170.1f)),
-        (2, Kind.WallLeft,  new Vector2(91.5f, 161.5f)),
         (2, Kind.Beam,      new Vector2(92.5f, 152.0f)),
         (2, Kind.WallRight, new Vector2(91.2f, 142.6f)),
         (2, Kind.Block,     new Vector2(86.4f, 134.4f)),
@@ -90,9 +87,20 @@ public static class ObstacleRules
         (3, Kind.Block,     new Vector2(89.5f, 20.8f)),
         (3, Kind.WallLeft,  new Vector2(88.2f, 11.3f)),
         (3, Kind.Beam,      new Vector2(83.3f, 3.3f)),
-        (3, Kind.WallRight, new Vector2(76.0f, -2.7f)),
-        (3, Kind.Beam,      new Vector2(66.6f, -3.9f)),
     };
+
+    // The ice tunnels (30 Dec): squat and stay down until you're out. They need a straight, level stretch, and these are the
+    // ones the course has: metres along the part's path, and the longest tunnel that fits. None on the long downhill: at top
+    // speed the roof would come straight at your face. A routine uses the first 3 (one per part) or all 6.
+    static readonly (int part, float from, float most)[] TunnelPlaces =
+    {
+        (1, 122.5f, 13.5f), (2, 99.5f, 13.5f), (3, 96.5f, 15f),
+        (1, 40.9f, 12f), (2, 161f, 15f), (3, 8.2f, 10.5f),
+    };
+    public const float Panel = 1.5f;    // the roof is made of panels this long (m); each breaks on its own
+    public const int TunnelSlips = 1;   // so many broken panels still count as cleared (squatting a little late, or up a little early)
+
+    public static int Panels(float length) => Mathf.RoundToInt(length / Panel);
 
     // The jump pads (JumpPads draws them). Behind each stand three high walls: you can only pass them by jumping
     // from the pad, and how many you clear depends on how much you charged the jump.
@@ -147,11 +155,26 @@ public static class ObstacleRules
         return path[^1];
     }
 
-    // All obstacles you ride through in one round (the high walls behind the jump pads come on top).
-    public static List<(int part, Kind kind, Vector2 at)> Lay(WorkoutPlan.Level level)
+    // All obstacles you ride through in one round, in riding order (the high walls behind the jump pads come on top).
+    // length: how long a tunnel is; `at` is its entrance. 0 for everything else.
+    public static List<(int part, Kind kind, Vector2 at, float length)> Lay(WorkoutPlan.Level level)
     {
-        var list = new List<(int, Kind, Vector2)>();
-        if (level.order == null) { list.AddRange(Spots); return list; }
+        var list = new List<(int part, Kind kind, Vector2 at, float length)>();
+        for (int i = 0; i < level.tunnels; i++)
+        {
+            var (part, from, most) = TunnelPlaces[i];
+            list.Add((part, Kind.Tunnel, At(part, from, out _), Mathf.Min(level.tunnelLength, most)));
+        }
+        if (level.order == null) foreach (var (part, kind, at) in Spots) list.Add((part, kind, at, 0f));
+        else Fill(list, level);
+        float Along((int part, Kind kind, Vector2 at, float length) o) => o.part * 1000f + Project(o.part, o.at, out _, out _, out _);
+        list.Sort((a, b) => Along(a).CompareTo(Along(b)));
+        return list;
+    }
+
+    // The routine's other obstacles, in its order, wherever there is room between the tunnels.
+    static void Fill(List<(int part, Kind kind, Vector2 at, float length)> list, WorkoutPlan.Level level)
+    {
         int next = 0;
         for (int part = 1; part <= 3; part++)
         {
@@ -163,11 +186,21 @@ public static class ObstacleRules
             {
                 bool downhill = part == 3 && s > 22f && s < 72f; // you're at top speed there
                 if (s - last < level.spacing + (downhill ? 2.5f : 0f) || !Free(part, s, ClearAfterPad(level))) continue;
-                list.Add((part, level.order[next++ % level.order.Length], At(part, s, out _)));
+                if (NearTunnel(part, s, level)) continue;
+                list.Add((part, level.order[next++ % level.order.Length], At(part, s, out _), 0f));
                 last = s;
             }
         }
-        return list;
+    }
+
+    static bool NearTunnel(int part, float s, WorkoutPlan.Level level)
+    {
+        for (int i = 0; i < level.tunnels; i++)
+        {
+            var (p, from, most) = TunnelPlaces[i];
+            if (p == part && s > from - level.spacing && s < from + Mathf.Min(level.tunnelLength, most) + level.spacing) return true;
+        }
+        return false;
     }
 
     public static int Total(WorkoutPlan.Level level) => Lay(level).Count + Pads.Length * level.wallsPerPad;
@@ -236,6 +269,25 @@ public static class ObstacleRules
                 float side = kind == Kind.WallLeft ? 1f : -1f;
                 return Mathf.Abs(lateral - side * GapCentre) <= GapHalf - HeadRadius ? Verdict.Cleared : Verdict.Hit;
         }
+    }
+
+    // A tunnel: stay under the beam height from its entrance (along = 0) to its end. Where your head is too high, that roof
+    // panel breaks (one bit each in `broken`) and the rest stays: if the whole tunnel broke, standing up once would be the
+    // easy way through. Call every frame; a verdict other than Pending is final, and comes when you're out.
+    public static Verdict JudgeTunnel(float along, float lateral, float eyes, float eyeLimit, float length, ref int broken)
+    {
+        if (along < -HalfDepth) return Verdict.Pending;
+        if (along > length + HalfDepth)
+        {
+            int slips = 0;
+            for (int bits = broken; bits != 0; bits &= bits - 1) slips++;
+            return slips <= TunnelSlips ? Verdict.Cleared : Verdict.Hit;
+        }
+        if (Mathf.Abs(lateral) > HalfWidth) return Verdict.Missed;
+        if (eyes > eyeLimit + 0.03f)
+            for (int i = 0; i < Panels(length); i++)
+                if (along + HalfDepth > i * Panel && along < (i + 1) * Panel) broken |= 1 << i;
+        return Verdict.Pending;
     }
 
     // ------------------------------------------------------------------ squats and real jumps (29 Dec)

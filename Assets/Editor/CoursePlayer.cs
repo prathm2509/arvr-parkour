@@ -107,7 +107,7 @@ public static class CoursePlayer
     static Transform hand;
     static WorkoutMenu menu;
     static WorkoutPlan.Level level;
-    static List<(int part, ObstacleRules.Kind kind, Vector2 at)> rides;
+    static List<(int part, ObstacleRules.Kind kind, Vector2 at, float length)> rides;
     static int pageWait;
     static int part, padsUsed, through, jumps, stations, forced;
     static float eyes = 1.6f, lean, forward, reach, squatClock, forceClock, stuckClock, worst = -99f, fastestStop;
@@ -219,15 +219,16 @@ public static class CoursePlayer
         float away = 99f;
         int n = 0, next = 0;
         var kind = ObstacleRules.Kind.Beam;
-        foreach (var (p, k, at) in rides)
+        float tunnel = 0f; // how long the next one is, if it's a tunnel
+        foreach (var (p, k, at, length) in rides)
         {
             n++;
             if (p != section) continue;
             float d = ObstacleRules.Project(p, at, out _, out _, out _) - me;
-            if (d > -0.8f && d < away) { away = d; kind = k; next = n; }
+            if (d + length > -0.8f && d < away) { away = d; kind = k; next = n; tunnel = length; }
         }
         bool act = !air && away < 5f && next % 3 != 0;
-        if (!jumpHere) eyes = Mathf.MoveTowards(eyes, act && kind == ObstacleRules.Kind.Beam ? 1.05f : 1.6f, 1.6f * dt);
+        if (!jumpHere) eyes = Mathf.MoveTowards(eyes, act && kind is ObstacleRules.Kind.Beam or ObstacleRules.Kind.Tunnel ? 1.05f : 1.6f, 1.6f * dt);
         lean = Mathf.MoveTowards(lean, !act ? 0f : kind == ObstacleRules.Kind.WallLeft ? 0.65f : kind == ObstacleRules.Kind.WallRight ? -0.65f : 0f, 1.3f * dt);
         bool punching = act && kind == ObstacleRules.Kind.Block && away < 2.2f;
         reach = Mathf.MoveTowards(reach, punching ? 0.7f : 0.1f, (punching ? 5.5f : 1.5f) * dt);
@@ -250,6 +251,8 @@ public static class CoursePlayer
         }
         if (air && Mathf.Abs(Get<Vector3>(loco, "velocity").y) < 0.3f) Shot($"jump{jumps}_b_flying", 14f);
         wasFlying = air;
+        if (tunnel > 0f && away < 11f && !air) Shot($"part{part}_{next:00}_{kind}_a_far", 4f);
+        if (tunnel > 0f && away < -tunnel * 0.4f) Shot($"part{part}_{next:00}_{kind}_c_inside", 6f);
         if (away < 3.5f && !air) Shot($"part{part}_{next:00}_{kind}", 6f);
 
         stuckClock = Vector2.Distance(flat, lastFlat) > 0.05f || jumpHere || air ? 0f : stuckClock + dt;

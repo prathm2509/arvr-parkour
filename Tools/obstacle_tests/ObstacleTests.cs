@@ -23,6 +23,17 @@ static class ObstacleTests
         return Verdict.Pending;
     }
 
+    // Ride through a tunnel; eyes(along) is how high your eyes are at each metre. Also returns how many panels broke.
+    static (Verdict v, int broken) Tunnel(float length, float lateral, Func<float, float> eyes, float speed, float dt)
+    {
+        int bits = 0;
+        Verdict v = Verdict.Pending;
+        for (float a = -8f; a < length + 4f && v == Verdict.Pending; a += speed * dt)
+            v = ObstacleRules.JudgeTunnel(a, lateral, eyes(a), 1.25f, length, ref bits);
+        int n = 0; for (int b = bits; b != 0; b &= b - 1) n++;
+        return (v, n);
+    }
+
     // Keep rowing at full speed toward a solid wall 12 m ahead for 60 s: where do you end up, and how hard is the braking
     // while you're faster than 1 m/s? (Below that, the last centimetres are a change of a few cm/s.)
     static (float end, float hardest) RowInto(float speed, float dt)
@@ -54,6 +65,18 @@ static class ObstacleTests
             Check(Ride(Kind.Block, 0, 1.6f, speed, dt) == Verdict.Hit, "an unsmashed block hits" + at);
             foreach (Kind k in new[] { Kind.Beam, Kind.WallLeft, Kind.WallRight, Kind.Block })
                 Check(Ride(k, 4f, 1.2f, speed, dt) == Verdict.Missed, "going around is a miss: " + k + at);
+            foreach (float length in new[] { 10.5f, 12f, 15f })
+            {
+                string t = $" of a {length} m tunnel" + at;
+                int all = ObstacleRules.Panels(length);
+                Check(Tunnel(length, 0, a => 1.2f, speed, dt) == (Verdict.Cleared, 0), "staying down is the way out" + t);
+                Check(Tunnel(length, 0, a => 1.6f, speed, dt) == (Verdict.Hit, all), "standing breaks every panel" + t);
+                Check(Tunnel(length, 0, a => a < 1f ? 1.6f : 1.2f, speed, dt) == (Verdict.Cleared, 1), "squatting 1 m late is forgiven" + t);
+                Check(Tunnel(length, 0, a => a > length - 1f ? 1.6f : 1.2f, speed, dt) == (Verdict.Cleared, 1), "standing up 1 m early is forgiven" + t);
+                Check(Tunnel(length, 0, a => a > length / 2 ? 1.6f : 1.2f, speed, dt).v == Verdict.Hit, "standing up halfway isn't" + t);
+                Check(Tunnel(length, 0, a => a < 1f || a > length - 1f ? 1.2f : 1.6f, speed, dt).v == Verdict.Hit, "squatting only at both ends isn't enough" + t);
+                Check(Tunnel(length, 4f, a => 1.2f, speed, dt).v == Verdict.Missed, "going around is a miss" + t);
+            }
             Check(RowInto(speed, dt) is var (end, hardest) && end < -1.1f && end > -1.5f, $"rowing at a high wall stops in front of it, not in or behind it (at {end:0.00} m)" + at);
             Check(hardest < 7f, $"and stops gently (at most {hardest:0.0} m/s per second)" + at);
         }
@@ -220,13 +243,14 @@ static class ObstacleTests
                 Check(ObstacleRules.Lay(b).Count >= ObstacleRules.Lay(a).Count && b.squatsPerWall >= a.squatsPerWall && b.beam <= a.beam && b.pull <= a.pull && b.spacing < a.spacing, $"{routine} round {round + 1} is harder than round {round}");
             }
         var fixedCourse = ObstacleRules.Lay(WorkoutPlan.For(WorkoutPlan.Routine.AllRound, 1));
-        Check(fixedCourse.Count == ObstacleRules.Spots.Length && ObstacleRules.Total(WorkoutPlan.For(WorkoutPlan.Routine.AllRound, 1)) == 41, "All-round, round 1 is the course of version 26 with its 41 obstacles");
+        Check(fixedCourse.Count == ObstacleRules.Spots.Length + 3 && ObstacleRules.Total(WorkoutPlan.For(WorkoutPlan.Routine.AllRound, 1)) == 38, "All-round, round 1 is the fixed course: 38 obstacles, 3 of them tunnels");
+        Check(fixedCourse.FindAll(o => o.kind == Kind.Block).Count == 6, "and all 6 blocks of version 26 are still there");
         // Each routine is what it says.
-        int Count(WorkoutPlan.Routine r, Kind k) { int n = 0; foreach (var (_, kind, _) in ObstacleRules.Lay(WorkoutPlan.For(r, 1))) if (kind == k) n++; return n; }
+        int Count(WorkoutPlan.Routine r, Kind k) { int n = 0; foreach (var (_, kind, _, _) in ObstacleRules.Lay(WorkoutPlan.For(r, 1))) if (kind == k) n++; return n; }
         foreach (WorkoutPlan.Routine other in Enum.GetValues(typeof(WorkoutPlan.Routine)))
         {
             if (other != WorkoutPlan.Routine.Endurance) Check(Count(WorkoutPlan.Routine.Endurance, Kind.WallLeft) + Count(WorkoutPlan.Routine.Endurance, Kind.WallRight) > Count(other, Kind.WallLeft) + Count(other, Kind.WallRight) && WorkoutPlan.For(WorkoutPlan.Routine.Endurance, 1).pull < WorkoutPlan.For(other, 1).pull, $"Endurance keeps you rowing more than {other}");
-            if (other != WorkoutPlan.Routine.Strength) Check(Count(WorkoutPlan.Routine.Strength, Kind.Beam) > Count(other, Kind.Beam), $"Strength has more squats under beams than {other}");
+            if (other != WorkoutPlan.Routine.Strength) Check(Count(WorkoutPlan.Routine.Strength, Kind.Beam) + Count(WorkoutPlan.Routine.Strength, Kind.Tunnel) > Count(other, Kind.Beam) + Count(other, Kind.Tunnel) && Count(WorkoutPlan.Routine.Strength, Kind.Tunnel) == 6, $"Strength has more squats than {other}");
             if (other != WorkoutPlan.Routine.Power) Check(Count(WorkoutPlan.Routine.Power, Kind.Block) > Count(other, Kind.Block) && WorkoutPlan.For(WorkoutPlan.Routine.Power, 1).oneByOne && (WorkoutPlan.For(other, 1).wallsPerPad == 1 || !WorkoutPlan.For(other, 1).oneByOne), $"Power has more punches and jumps than {other}");
         }
         // With more squats asked per wall, the pads still work: `need` squats clear one wall, one less clears none, the most clears three.
@@ -255,18 +279,29 @@ static class ObstacleTests
         Vector2[] stations = { new(13.52f, 145.84f), new(89.7f, 92.37f), new(16.8f, -3.9f) };
         WorkoutPlan.Level level = WorkoutPlan.For(routine, round);
         var spots = ObstacleRules.Lay(level);
-        int[] kinds = new int[5]; foreach (var (_, k, _) in spots) kinds[(int)k]++;
+        int[] kinds = new int[6]; float metres = 0f; foreach (var (_, k, _, l) in spots) { kinds[(int)k]++; metres += l; }
         for (int part = 1; part <= 3; part++)
         {
             float last = -99f; int n = 0; Kind before = Kind.High, twoBefore = Kind.High;
-            foreach (var (p, kind, at) in spots)
+            foreach (var (p, kind, at, length) in spots)
             {
                 if (p != part) continue;
                 string what = $"{routine} round {round}: part {part} {kind} at {at}";
                 float s = ObstacleRules.Project(part, at, out _, out Vector2 on, out _);
                 Check(Vector2.Distance(at, on) < 0.3f, what + " is on the path");
                 Check(Vector2.Distance(at, stations[part - 1]) > 6f, what + " is clear of the station");
-                Check(s - last >= 8.4f, what + $" is at least 8.4 m after the one before ({s - last:0.0} m)");
+                float room = before == Kind.Tunnel && level.order == null ? 7.5f : 8.4f; // you leave a tunnel already in the squat
+                Check(s - last >= room, what + $" is at least {room} m after the one before ({s - last:0.0} m)");
+                Check((kind == Kind.Tunnel) == (length > 0f), what + " has a length only if it's a tunnel");
+                if (kind == Kind.Tunnel)
+                {
+                    Check(length >= 10f && Mathf.Abs(length / ObstacleRules.Panel - ObstacleRules.Panels(length)) < 0.01f, what + $" is made of whole panels ({length} m)");
+                    Vector2 middle = ObstacleRules.At(part, s + length / 2, out _), end = ObstacleRules.At(part, s + length, out _);
+                    Check(Vector2.Distance(end, stations[part - 1]) > 5f, what + $" ends clear of the station ({Vector2.Distance(end, stations[part - 1]):0.0} m)");
+                    Check(Vector2.Distance(middle, (at + end) / 2) < 1f, what + $" is nearly straight (bends {Vector2.Distance(middle, (at + end) / 2):0.0} m)");
+                    foreach (var (pp, pad, _) in ObstacleRules.Pads)
+                        if (pp == part && ObstacleRules.Project(part, pad, out _, out _, out _) is var padAt && padAt > s) Check(padAt - s - length > 4f, what + $" ends before the next jump pad ({padAt - s - length:0.0} m)");
+                }
                 Check(!(kind == before && kind == twoBefore), what + " isn't the third of its kind in a row");
                 foreach (var (pp, pad, towards) in ObstacleRules.Pads)
                 {
@@ -274,10 +309,10 @@ static class ObstacleTests
                     float ps = ObstacleRules.Project(part, pad, out _, out _, out _);
                     Check(s < ps - 4f || s > ps + ObstacleRules.ClearAfterPad(level) - 0.5f, what + $" can't be jumped over from the pad ({s - ps:0.0} m from it)");
                 }
-                last = s; twoBefore = before; before = kind; n++;
+                last = s + length; twoBefore = before; before = kind; n++;
             }
         }
-        Console.WriteLine($"  {routine,-10} round {round}: {spots.Count + ObstacleRules.Pads.Length * level.wallsPerPad,3} obstacles: {kinds[0]} beams, {kinds[1] + kinds[2]} gaps, {kinds[3]} blocks, {ObstacleRules.Pads.Length * level.wallsPerPad} high walls ({(level.oneByOne ? "one jump each" : "up to three in one jump")}, {level.squatsPerWall} squats for the first)");
+        Console.WriteLine($"  {routine,-10} round {round}: {spots.Count + ObstacleRules.Pads.Length * level.wallsPerPad,3} obstacles: {kinds[0]} beams, {kinds[1] + kinds[2]} gaps, {kinds[3]} blocks, {kinds[5]} tunnels ({metres:0} m), {ObstacleRules.Pads.Length * level.wallsPerPad} high walls ({(level.oneByOne ? "one jump each" : "up to three in one jump")}, {level.squatsPerWall} squats for the first)");
     }
 
     static void PadWalls()

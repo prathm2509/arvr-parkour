@@ -3,7 +3,7 @@
 A Meta Quest 3 / 3S game where getting through a snowy obstacle course **is** the exercise. You pick a routine and a number of rounds, then you:
 
 - **row** to move;
-- **squat** under ice beams, **lean** through gaps and **punch** blocks;
+- **squat** under ice beams and stay down through ice tunnels, **lean** through gaps and **punch** blocks;
 - **squat and really jump** over solid ice walls, or **curl a stone** and use a **slingshot**;
 - **lock a T-shaped object** into place at three stations.
 
