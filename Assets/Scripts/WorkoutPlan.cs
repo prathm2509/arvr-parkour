@@ -70,6 +70,11 @@ public static class WorkoutPlan
         };
     }
 
+    // How many Ts you lock at the station of part 1, 2 and 3. One is enough in the middle of a workout: with three everywhere,
+    // the stations were a third of the run and too much rest (tests 22 and 23, 30 Dec). At the end they serve as a cool-down.
+    public static int StationTries(int part) => part == 3 ? 3 : 1;
+    public static int StationTriesInAll => StationTries(1) + StationTries(2) + StationTries(3);
+
     // What is harder in this round than in the one before (for the rest screen).
     public static string Harder(Routine routine, int round)
     {

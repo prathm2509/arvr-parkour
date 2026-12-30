@@ -44,7 +44,7 @@ public class WorkoutHud : MonoBehaviour
     public RowingMonitor monitor;     // set by LocomotionTechnique (for the summary)
     public GhostRace ghost;
     public float FinalScore { get; private set; }
-    public int stationTrialsExpected = 9;          // set by LocomotionTechnique: 3 stations x trials
+    public int stationTrialsExpected = 5;          // set by LocomotionTechnique: all Ts of a round
     float stationPoints;                           // 0-1 per trial: a lock 0.5 + up to 0.5 for accuracy
     int coinsOnCourse = 69;                        // counted from the course at the start
     string scoreBreakdown = "";

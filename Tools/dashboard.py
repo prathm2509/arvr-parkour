@@ -130,7 +130,8 @@ def read_workout(path):
     # trials; old basketball runs had different shot counts, so they are judged on the shots they took.
     station_pts = (sum(0.5 + 0.5 * max(0.0, min(1.0, 1 - num(r["value"]) / 0.06)) for r in locks)
                    + len(ev("shot_made")))
-    expected = 9 if locks else (made + missed)
+    tries = ev("station_tries")  # since 30 Dec: 5 Ts a round (1, 1, 3); before: 9
+    expected = int(num(tries[0]["value"])) if tries else 9 if locks else (made + missed)
     parts = {
         "coins": pct(len(ev("coin")), coins_total),
         "curls": pct(good_curls * mass / 10 - len(ev("rep_rejected")) / 3, TARGET_CURLS_10KG),

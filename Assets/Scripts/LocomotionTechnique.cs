@@ -117,7 +117,8 @@ public partial class LocomotionTechnique : MonoBehaviour
             stone.AddEnergy(stone.Capacity * stationPowerBonus);
             hud.Flash($"+{stationPowerBonus * 100f:0}% POWER", 2f);
         };
-        hud.stationTrialsExpected = 3 * station.trials;
+        hud.stationTrialsExpected = WorkoutPlan.StationTriesInAll;
+        hud.Log("station_tries", WorkoutPlan.StationTriesInAll);
         pads = Part<JumpPads>();
         pads.Build();
         hills = Part<Hills>();
@@ -156,12 +157,12 @@ public partial class LocomotionTechnique : MonoBehaviour
     // ------------------------------------------------------------------ the workout: menu, rounds, rest
 
     // What this round of the chosen routine changes: the pull, the signs at the pads, and which best run you race.
-    // Runs are only compared on the same course version: r(ivers) h(ills) p(ads), t1 = melting, o3 = obstacles with solid
-    // walls (o1 and o2 were earlier versions), then the routine's letter and the round.
+    // Runs are only compared on the same course version: r(ivers) h(ills) p(ads), t1 = melting, o4 = solid walls and
+    // short stations (o1 to o3 were earlier versions), then the routine's letter and the round.
     void ApplyWorkout()
     {
         WorkoutPlan.Level level = WorkoutPlan.Now;
-        ghost.course = $"r{river.Count}h{hills.Count}p{pads.Count}t1o3{WorkoutPlan.Suffix}";
+        ghost.course = $"r{river.Count}h{hills.Count}p{pads.Count}t1o4{WorkoutPlan.Suffix}";
         hud.Log("course:" + ghost.course, WorkoutPlan.Round, WorkoutPlan.Rounds);
         row.kick = usualKick * level.pull;
         pads.SetText($"JUMP PAD\nsquat {level.squatsPerWall}{(level.oneByOne ? "" : " or more")} times, then JUMP\n(or curl, then sling)");
@@ -435,6 +436,7 @@ public partial class LocomotionTechnique : MonoBehaviour
             Vector3 face = hmd.transform.forward;
             face.y = 0f;
             if (face.sqrMagnitude < 1e-4f) face = other.transform.position - BodyFeet();
+            station.trials = WorkoutPlan.StationTries(section);
             station.Begin(BodyFeet(), face);
             stand.SetHeldVisible(false); // that hand holds the T now
             hud.Log("station_start", section);

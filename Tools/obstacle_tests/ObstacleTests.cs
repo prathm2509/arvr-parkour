@@ -241,6 +241,7 @@ static class ObstacleTests
             float far = ObstacleRules.ReachFor(squats, 2, true);
             Check(ObstacleRules.WallsCleared(far, 5f, 12f, 20f) == 1 && ObstacleRules.WallsCleared(far, 1.2f, 9.2f) == 1, $"Power: {squats} squats clear exactly one wall");
         }
+        Check(WorkoutPlan.StationTries(1) == 1 && WorkoutPlan.StationTries(2) == 1 && WorkoutPlan.StationTries(3) == 3 && WorkoutPlan.StationTriesInAll == 5, "one T at the first two stations, three at the last");
         WorkoutPlan.Begin(WorkoutPlan.Routine.Power, 2);
         bool more = WorkoutPlan.FinishRound(new WorkoutPlan.Work { squats = 10, seconds = 200 }); WorkoutPlan.NextRound();
         bool evenMore = WorkoutPlan.FinishRound(new WorkoutPlan.Work { squats = 12, seconds = 210 });

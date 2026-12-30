@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // Station task: lock the T's corners (13 Dec 2026). The developer's version of the November pitch's "Past-Self Pivot",
-// with locks on the T's own corner points instead of ghost copies of your hand. 3 trials, each exactly three locks,
-// and nothing else (14 Dec: no separate lock at the end). A corner can only be locked while it is within
-// vertexThreshold of its own spot on the see-through target (the developer's rule: a threshold per corner); its spot
-// shows a dot that turns from yellow to green when it's close enough.
+// with locks on the T's own corner points instead of ghost copies of your hand. One T at the first two stations,
+// three at the last one (WorkoutPlan.StationTries), each with exactly three locks and nothing else. A corner can only be
+// locked while it is within vertexThreshold of its own spot on the see-through target (the developer's rule: a threshold
+// per corner); its spot shows a dot that turns from yellow to green when it's close enough.
 //   1. TIP:      carry the opaque T (grip) until its bottom tip sits on the target's tip, pull a TRIGGER. The tip
 //                locks: from now on the T can only swivel around it.
 //   2. BAR END:  grab the T and move your hand: the T swivels around the locked tip. Bring a bar end onto one of the
@@ -17,10 +17,13 @@ using UnityEngine;
 // makes a later corner unreachable, touch UNDO (the red button beside the target). X (or A) skips the station.
 // Error: position = mean distance of the three corner pairs; rotation = the angle left between the two Ts. Both allow
 // for the T's half-turn symmetry about its stem (the bar ends may match either way round).
-// LocomotionTechnique adds this component and drives it (stationKind = VertexLock).
+// LocomotionTechnique adds this component and drives it.
 public class PinStation : MonoBehaviour
 {
-    public int trials = 3;
+    [Tooltip("How many Ts to lock at this station (set by LocomotionTechnique before Begin).")]
+    public int trials = 1;
+    [Tooltip("Seconds the result shows before the next T appears, and before the station lets you go.")]
+    public float pauseBetween = 1f, pauseAtEnd = 0.6f;
     [Tooltip("A corner can only be locked within this distance (m) of its spot on the target. Also the score's accuracy " +
              "scale (lenient on purpose).")]
     public float vertexThreshold = 0.06f;
@@ -133,9 +136,10 @@ public class PinStation : MonoBehaviour
         UpdateHints(corner, target, ok);
         string name = step == 0 ? "TIP" : step == 1 ? "a BAR END" : "the LAST END";
         string how = step == 0 ? "carry the T" : step == 1 ? "swivel it (grab far from the lock)" : "swing it like a door";
+        string count = trials > 1 ? $"T {Taken + 1} of {trials}, " : "";
         if (Time.time < refusedUntil) Status = refusedText;
-        else Status = ok ? $"trial {Taken + 1} of {trials}, lock {step + 1} of 3: GREEN, pull a TRIGGER to lock {name} ({dist * 100f:0} cm)"
-                         : $"trial {Taken + 1} of {trials}, lock {step + 1} of 3: {how}, bring {name} onto its dot ({dist * 100f:0} cm away, lock under {vertexThreshold * 100f:0})";
+        else Status = ok ? $"{count}lock {step + 1} of 3: GREEN, pull a TRIGGER to lock {name} ({dist * 100f:0} cm)"
+                         : $"{count}lock {step + 1} of 3: {how}, bring {name} onto its dot ({dist * 100f:0} cm away, lock under {vertexThreshold * 100f:0})";
         return false;
     }
 
@@ -266,10 +270,10 @@ public class PinStation : MonoBehaviour
         hintOnT.gameObject.SetActive(false);
         foreach (Transform h in hintsOnTarget) h.gameObject.SetActive(false);
         Status = Taken >= trials
-            ? $"ALL LOCKED! {trials} done, average {SumError / Taken * 100f:0.0} cm"
-            : $"LOCKED! off by {pos * 100f:0.0} cm and {LastRotationError:0} degrees ({seconds:0} s)";
+            ? $"LOCKED! {(trials > 1 ? "On average " : "")}{SumError / Taken * 100f:0.0} cm off"
+            : $"LOCKED! {pos * 100f:0.0} cm and {LastRotationError:0} degrees off ({seconds:0} s)";
         done = true;
-        nextAt = Time.time + 2f;
+        nextAt = Time.time + (Taken >= trials ? pauseAtEnd : pauseBetween);
     }
 
     // Either hand's trigger, with hysteresis: press above 0.75, release below 0.4.

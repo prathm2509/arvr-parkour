@@ -1,6 +1,6 @@
 # What this game has
 
-One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 29 December 2026, version 29.)
+One page, plain language. If a feature isn't on this page, it isn't in the game. (Last updated: 30 December 2026, version 30.)
 
 ## The idea in one sentence
 
@@ -55,7 +55,7 @@ Hitting the first three doesn't stop you: the ice shatters and you lose your str
 
 ## The stations (part of the course's task)
 
-At each of the three stations you lock a T-shaped object into place, corner by corner, three times.
+At each of the three stations you lock a T-shaped object into place, corner by corner: **once** at the first two stations, so the workout keeps going, and **three times** at the last one, as a cool-down.
 
 ## What keeps you going
 
@@ -88,6 +88,7 @@ At each of the three stations you lock a T-shaped object into place, corner by c
 | The routines and rounds | `WorkoutPlan.cs` | `For(...)` |
 | How hard a punch must be | `ObstacleCourse.cs` | `punchSpeed` |
 | How far squats carry you | `ObstacleRules.cs` | `SquatReach` |
+| How many Ts per station | `WorkoutPlan.cs` | `StationTries` |
 | Top speed, how strong a pull is | `StoneRow.cs` | `maxSpeed`, `kick` |
 | When snow melts | `Thaw.cs` | `meltSpeed` |
 | What counts in the score | `WorkoutHud.cs` | `Score(...)` and the targets above it |
